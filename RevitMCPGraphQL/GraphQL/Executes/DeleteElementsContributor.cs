@@ -1,5 +1,6 @@
 using GraphQL;
 using GraphQL.Types;
+using RevitMCPGraphQL.RevitUtils;
 
 namespace RevitMCPGraphQL.GraphQL.Executes;
 
@@ -7,31 +8,18 @@ internal sealed class DeleteElementsContributor : IMutationContributor
 {
     public void Register(ObjectGraphType mutation, Func<Document?> getDoc)
     {
-        mutation.Field<BooleanGraphType>("deleteElements")
+        mutation.Field<ListGraphType<IdGraphType>>("deleteElements")
+            .Description("Delete elements. Returns ALL element ids actually deleted (including dependents such as hosted doors or tags). Undo with Ctrl+Z in Revit.")
             .Arguments(new QueryArguments(
                 new QueryArgument<NonNullGraphType<ListGraphType<NonNullGraphType<IdGraphType>>>> { Name = "elementIds" }
             ))
             .Resolve(ctx =>
             {
-                var doc = getDoc();
-                if (doc == null) return false;
                 var ids = ctx.GetArgument<List<long>>("elementIds");
-                return RevitDispatcher.Invoke(() =>
+                return RevitTx.Run(getDoc, "Delete Elements", doc =>
                 {
-                    using var t = new Transaction(doc, "Delete Elements");
-                    t.Start();
-                    try
-                    {
-                        var eidList = ids.Select(id => new ElementId(id)).ToList();
-                        doc.Delete(eidList);
-                        t.Commit();
-                        return true;
-                    }
-                    catch
-                    {
-                        t.RollBack();
-                        return false;
-                    }
+                    var eids = ids.Select(id => RevitTx.GetElement(doc, id).Id).ToList();
+                    return doc.Delete(eids).Select(id => id.Value).ToList();
                 });
             });
     }

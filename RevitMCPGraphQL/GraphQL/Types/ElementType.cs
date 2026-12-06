@@ -10,6 +10,8 @@ public sealed class ElementType : ObjectGraphType<ElementDto>
         Field(x => x.Id);
         Field(x => x.Name, nullable: true);
         Field(x => x.TypeId, nullable: true);
+        Field(x => x.UniqueId, nullable: true);
+        Field(x => x.CategoryName, nullable: true);
         Field<BoundingBoxType>("bbox")
             .Resolve(ctx => ctx.Source.BBox)
             .Description("Element bounding box (in document display units)");

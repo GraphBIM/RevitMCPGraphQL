@@ -1,6 +1,7 @@
 using GraphQL;
 using GraphQL.Types;
 using NPOI.XSSF.UserModel;
+using RevitMCPGraphQL.RevitUtils;
 using System.IO;
 
 namespace RevitMCPGraphQL.GraphQL.Executes;
@@ -10,84 +11,97 @@ internal sealed class ExportSchedulesToExcelContributor : IMutationContributor
     public void Register(ObjectGraphType mutation, Func<Document?> getDoc)
     {
         mutation.Field<StringGraphType>("exportSchedulesToExcel")
-            .Description("Export one or more schedules to an Excel .xlsx file. Returns the output file path.")
+            .Description("Export schedules to an .xlsx file (one sheet per schedule). Itemized schedules get an 'ElementId' first column " +
+                         "plus one column per visible field, so the file can be edited and re-imported with importScheduleFromExcel. " +
+                         "Non-itemized schedules are exported as displayed. Returns the output file path.")
             .Arguments(new QueryArguments(
-                new QueryArgument<NonNullGraphType<StringGraphType>> { Name = "filePath" },
-                new QueryArgument<ListGraphType<IdGraphType>> { Name = "scheduleIds" } // optional; all if not provided
+                new QueryArgument<NonNullGraphType<StringGraphType>> { Name = "filePath", Description = "Absolute path of the .xlsx to write." },
+                new QueryArgument<ListGraphType<IdGraphType>> { Name = "scheduleIds", Description = "Optional: schedules to export; all if omitted." }
             ))
             .Resolve(ctx =>
             {
-                var doc = getDoc();
-                if (doc == null) return (string?)null;
                 var filePath = ctx.GetArgument<string>("filePath");
+                if (!Path.IsPathRooted(filePath)) throw new ExecutionError("filePath must be an absolute path, e.g. C:\\Temp\\schedules.xlsx");
+                if (!filePath.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)) filePath += ".xlsx";
                 var scheduleIds = ctx.GetArgument<List<long>?>("scheduleIds");
 
                 return RevitDispatcher.Invoke(() =>
                 {
-                    var schedulesQuery = new FilteredElementCollector(doc)
+                    var doc = getDoc() ?? throw new ExecutionError("No active Revit document.");
+                    var schedules = new FilteredElementCollector(doc)
                         .OfClass(typeof(ViewSchedule))
                         .Cast<ViewSchedule>()
-                        .Where(vs => !vs.IsTitleblockRevisionSchedule);
-
-                    if (scheduleIds != null && scheduleIds.Count > 0)
+                        .Where(vs => !vs.IsTitleblockRevisionSchedule && !vs.IsTemplate && !vs.IsInternalKeynoteSchedule);
+                    if (scheduleIds is { Count: > 0 })
                     {
                         var idSet = new HashSet<long>(scheduleIds);
-                        schedulesQuery = schedulesQuery.Where(vs => idSet.Contains(vs.Id.Value));
+                        schedules = schedules.Where(vs => idSet.Contains(vs.Id.Value));
                     }
+
+                    var list = schedules.ToList();
+                    if (list.Count == 0) throw new ExecutionError("No matching schedules found.");
 
                     var workbook = new XSSFWorkbook();
-
-                    foreach (var vs in schedulesQuery)
+                    var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var vs in list)
                     {
-                        var sheet = workbook.CreateSheet(string.IsNullOrWhiteSpace(vs.Name) ? $"Schedule_{vs.Id.Value}" : vs.Name);
-                        var tableData = vs.GetTableData();
-                        var body = tableData?.GetSectionData(SectionType.Body);
-                        var headerSection = tableData?.GetSectionData(SectionType.Header);
-                        if (body == null) continue;
+                        var sheet = workbook.CreateSheet(UniqueSheetName(vs, usedNames));
+                        var fields = ScheduleFieldHelper.VisibleFields(vs);
 
-                        // Build visible fields list via definition
-                        var def = vs.Definition;
-                        var fields = new List<ScheduleField>();
-                        for (int i = 0; i < def.GetFieldCount(); i++)
+                        if (vs.Definition.IsItemized)
                         {
-                            var f = def.GetField(i);
-                            if (f != null && !f.IsHidden) fields.Add(f);
-                        }
-                        // Header row: use header section text if available, else field name
-                        var header = sheet.CreateRow(0);
-                        int headerRowIndex = headerSection != null ? Math.Max(0, headerSection.NumberOfRows - 1) : -1;
-                        for (int col = 0; col < body.NumberOfColumns; col++)
-                        {
-                            string name = headerRowIndex >= 0 ? (vs.GetCellText(SectionType.Header, headerRowIndex, col) ?? string.Empty) : string.Empty;
-                            if (string.IsNullOrWhiteSpace(name))
+                            var header = sheet.CreateRow(0);
+                            header.CreateCell(0).SetCellValue("ElementId");
+                            for (var c = 0; c < fields.Count; c++)
+                                header.CreateCell(c + 1).SetCellValue(ScheduleFieldHelper.Heading(fields[c]));
+
+                            var r = 1;
+                            foreach (var el in ScheduleFieldHelper.Elements(doc, vs))
                             {
-                                name = col < fields.Count ? (fields[col].GetName() ?? $"Col{col}") : $"Col{col}";
+                                var row = sheet.CreateRow(r++);
+                                row.CreateCell(0).SetCellValue(el.Id.Value.ToString());
+                                for (var c = 0; c < fields.Count; c++)
+                                {
+                                    var p = ScheduleFieldHelper.GetParameter(doc, el, fields[c]);
+                                    row.CreateCell(c + 1).SetCellValue(p == null ? string.Empty : ParameterValueFormatter.GetValue(p, doc, true));
+                                }
                             }
-                            header.CreateCell(col).SetCellValue(name);
                         }
-
-                        int outRow = 1;
-                        for (int r = 0; r < body.NumberOfRows; r++)
+                        else
                         {
-                            var row = sheet.CreateRow(outRow++);
-                            for (int c = 0; c < body.NumberOfColumns; c++)
+                            var body = vs.GetTableData()?.GetSectionData(SectionType.Body);
+                            if (body == null) continue;
+                            for (var r = 0; r < body.NumberOfRows; r++)
                             {
-                                var val = vs.GetCellText(SectionType.Body, r, c) ?? string.Empty;
-                                row.CreateCell(c).SetCellValue(val);
+                                var row = sheet.CreateRow(r);
+                                for (var c = 0; c < body.NumberOfColumns; c++)
+                                    row.CreateCell(c).SetCellValue(vs.GetCellText(SectionType.Body, r, c) ?? string.Empty);
                             }
                         }
                     }
 
-                    // ensure directory exists
                     var dir = Path.GetDirectoryName(filePath);
-                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                     using (var fs = new FileStream(filePath, FileMode.Create, FileAccess.Write))
-                    {
                         workbook.Write(fs, leaveOpen: false);
-                    }
                     workbook.Close();
                     return filePath;
                 });
             });
+    }
+
+    private static string UniqueSheetName(ViewSchedule vs, HashSet<string> used)
+    {
+        var name = string.IsNullOrWhiteSpace(vs.Name) ? $"Schedule_{vs.Id.Value}" : vs.Name;
+        foreach (var ch in new[] { ':', '\\', '/', '?', '*', '[', ']' }) name = name.Replace(ch, '_');
+        if (name.Length > 31) name = name.Substring(0, 31);
+        var candidate = name;
+        var i = 1;
+        while (!used.Add(candidate))
+        {
+            var suffix = $"_{i++}";
+            candidate = (name.Length + suffix.Length > 31 ? name.Substring(0, 31 - suffix.Length) : name) + suffix;
+        }
+        return candidate;
     }
 }

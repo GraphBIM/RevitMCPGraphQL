@@ -57,6 +57,7 @@ internal class RevitQueryProvider
         foreach (var c in contributors)
             c.Register(query, _getDoc);
 
+        Pagination.AddOffsetToListFields(query);
         return query;
     }
 }

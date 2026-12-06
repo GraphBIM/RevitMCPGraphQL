@@ -35,3 +35,8 @@ _ReSharper*/
 /packages/
 riderModule.iml
 /_ReSharper.Caches/
+__pycache__/
+*.pyc
+
+# installer build output (build/package.ps1)
+dist/

@@ -33,6 +33,9 @@ internal sealed class RevitMutationProvider
             new CreateSheetContributor(),
             new ExportSchedulesToExcelContributor(),
             new ImportScheduleFromExcelContributor(),
+            new SelectElementsContributor(),
+            new ExecuteCodeContributor(),
+            new ScriptToolsContributor(),
         };
 
         foreach (var c in contributors)

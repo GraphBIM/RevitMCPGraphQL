@@ -47,22 +47,13 @@ internal sealed class ElementsInBoundingBoxQueryContributor : IQueryContributor
                 var outline = new Outline(new XYZ(minX, minY, minZ), new XYZ(maxX, maxY, maxZ));
                 var bbFilter = new BoundingBoxIntersectsFilter(outline, true);
 
-                var list = new FilteredElementCollector(doc)
+                var options = ElementQueryOptions.FromContext(ctx);
+                IEnumerable<Element> elems = new FilteredElementCollector(doc)
                     .WhereElementIsNotElementType()
-                    .WherePasses(bbFilter)
-                    .ToElements()
-                    .Cast<Element>()
-                    .Select(e => new ElementDto
-                    {
-                        Id = e.Id?.Value ?? 0,
-                        TypeId = e.GetTypeId()?.Value,
-                        Name = e.Name,
-                        Parameters = CombinedParametersBuilder.BuildCombinedParameters(e, doc, isUnit, includeTypeParams, includeSet),
-                        BBox = BoundingBoxBuilder.BuildBBoxDto(e, doc)
-                    })
+                    .WherePasses(bbFilter);
+                return ElementDtoBuilder.ApplyLimit(elems.Where(e => e.Category != null), limit)
+                    .Select(e => ElementDtoBuilder.Build(e, doc, options))
                     .ToList();
-                if (limit.HasValue) list = list.Take(limit.Value).ToList();
-                return list;
             }));
     }
 }

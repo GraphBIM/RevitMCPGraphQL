@@ -19,20 +19,25 @@ internal sealed class RoomsQueryContributor : IQueryContributor
             .Resolve(context =>
         {
             var limit = context.GetArgument<int?>("limit");
+            var sub = context.SubFields;
+            var wantBoundaries = sub == null || sub.ContainsKey("boundaries");
+            var wantInside = sub == null || sub.ContainsKey("elementsInside");
+            var wantParams = sub == null || sub.ContainsKey("parameters");
+            var wantBBox = sub == null || sub.ContainsKey("bbox");
                    var documentId = context.GetArgument<long?>("documentId");
             return RevitDispatcher.Invoke(() =>
             {
                        var doc = DocumentResolver.ResolveDocument(getDoc(), documentId);
-                if (doc == null) return new List<RoomDto>();
-                var list = new FilteredElementCollector(doc)
+                if (doc == null) throw new global::GraphQL.ExecutionError("No active Revit document.");
+                var rooms = new FilteredElementCollector(doc)
                     .OfCategory(BuiltInCategory.OST_Rooms)
                     .WhereElementIsNotElementType()
-                    .ToElements()
-                    .Cast<SpatialElement>()
+                    .OfType<SpatialElement>();
+                var list = ElementDtoBuilder.ApplyLimit(rooms, limit)
                     .Select(r =>
                     {
                         // Build parameters
-                        var parameters = r.Parameters
+                        var parameters = !wantParams ? new List<ParameterDto>() : r.Parameters
                             .Cast<Parameter>()
                             .Where(p => p != null && p.Definition != null)
                             .Select(p => new ParameterDto
@@ -43,11 +48,11 @@ internal sealed class RoomsQueryContributor : IQueryContributor
                             .ToList();
 
                         // BBox
-                        var bbox = BoundingBoxBuilder.BuildBBoxDto(r, doc);
+                        var bbox = wantBBox ? BoundingBoxBuilder.BuildBBoxDto(r, doc) : null;
 
                         // Boundaries (outer/inner loops)
                         var loops = new List<List<double[]>>();
-                        try
+                        if (wantBoundaries || wantInside) try
                         {
                             var opt = new SpatialElementBoundaryOptions
                             {
@@ -87,7 +92,7 @@ internal sealed class RoomsQueryContributor : IQueryContributor
                         var elementsInside = new List<long>();
                         try
                         {
-                            if (loops.Count > 0)
+                            if (wantInside && loops.Count > 0)
                             {
                                 // Optional prefilter by room's native bbox (internal units) for performance
                                 ICollection<ElementId> candidates;
@@ -170,6 +175,10 @@ internal sealed class RoomsQueryContributor : IQueryContributor
                             Id = r.Id?.Value ?? 0,
                             Name = r.Name,
                             Number = r.Number,
+                            Area = r.get_Parameter(BuiltInParameter.ROOM_AREA)?.AsValueString(),
+                            AreaInternal = r.Area,
+                            LevelName = r.Level?.Name,
+                            LevelId = r.LevelId?.Value,
                             Parameters = parameters,
                             BBox = bbox,
                             Boundaries = loops,
@@ -177,7 +186,6 @@ internal sealed class RoomsQueryContributor : IQueryContributor
                         };
                     })
                     .ToList();
-                if (limit.HasValue) list = list.Take(limit.Value).ToList();
                 return list;
             });
         });

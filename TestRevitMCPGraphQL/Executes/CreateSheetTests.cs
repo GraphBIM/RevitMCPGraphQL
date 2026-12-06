@@ -7,11 +7,10 @@ namespace TestRevitMCPGraphQL.Executes;
 public class CreateSheetTests : BaseGraphQLTest
 {
     [Test]
-    public async Task CreateSheet_InvalidTitleBlock_ReturnsNull()
+    public async Task CreateSheet_InvalidTitleBlock_ReturnsError()
     {
         const string m = "mutation($tb:ID){ createSheet(titleBlockTypeId:$tb) }";
-        var data = await PostGraphQlAsync(m, new { tb = -1L });
-        Assert.That(data, Is.Not.Null);
-        Assert.That(data!["createSheet"]?.GetValue<string?>(), Is.Null);
+        var error = await PostGraphQlExpectErrorAsync(m, new { tb = -1L });
+        Assert.That(error, Is.Not.Empty, "Invalid input must produce a descriptive GraphQL error");
     }
 }

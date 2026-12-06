@@ -7,11 +7,10 @@ namespace TestRevitMCPGraphQL.Executes;
 public class SetElementParametersBatchTests : BaseGraphQLTest
 {
     [Test]
-    public async Task SetElementParametersBatch_Empty_ReturnsFalse()
+    public async Task SetElementParametersBatch_Empty_ReturnsError()
     {
         const string m = "mutation($inputs:[ElementParametersInput!]!){ setElementParametersBatch(inputs:$inputs) }";
-        var data = await PostGraphQlAsync(m, new { inputs = Array.Empty<object>() });
-        Assert.That(data, Is.Not.Null);
-        Assert.That(data!["setElementParametersBatch"]?.GetValue<bool>(), Is.False);
+        var error = await PostGraphQlExpectErrorAsync(m, new { inputs = Array.Empty<object>() });
+        Assert.That(error, Is.Not.Empty, "Invalid input must produce a descriptive GraphQL error");
     }
 }

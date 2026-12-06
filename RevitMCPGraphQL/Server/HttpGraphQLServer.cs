@@ -10,21 +10,52 @@ using RevitMCPGraphQL.GraphQL;
 
 namespace RevitMCPGraphQL.Server;
 
+/// <summary>
+/// Minimal HTTP host for the GraphQL schema, based on HttpListener (no ASP.NET dependency inside Revit).
+/// Requests are handled concurrently; all Revit API access is serialized by <see cref="RevitDispatcher"/>.
+/// </summary>
 public sealed class HttpGraphQlServer
 {
-    private readonly Func<Autodesk.Revit.DB.Document?> _getDoc;
+    private readonly Func<Document?> _getDoc;
+    private readonly string? _token;
     private HttpListener? _listener;
     private CancellationTokenSource? _cts;
+    private ISchema? _schema;
+    private readonly IDocumentExecuter _executer = new DocumentExecuter();
+    private static readonly GraphQLSerializer Serializer = new(indent: false);
 
-    public HttpGraphQlServer(Func<Autodesk.Revit.DB.Document?> getDoc)
+    public HttpGraphQlServer(Func<Document?> getDoc, string? token = null)
     {
         _getDoc = getDoc;
+        _token = token;
     }
 
+    public int Port { get; private set; }
+    public bool IsRunning => _listener?.IsListening == true;
+
+    /// <summary>Starts listening synchronously (throws if the port cannot be bound) and serves requests in the background.</summary>
     public void Start(int port)
     {
-        // run in background thread
-        Task.Run(() => Run(port));
+        _schema ??= BuildSchema();
+
+        var listener = new HttpListener();
+        // Only "localhost" can be bound without admin rights / urlacl (127.0.0.1 or + would need elevation).
+        listener.Prefixes.Add($"http://localhost:{port}/");
+        try
+        {
+            listener.Start();
+        }
+        catch
+        {
+            listener.Close();
+            throw;
+        }
+
+        _listener = listener;
+        Port = port;
+        _cts = new CancellationTokenSource();
+        var token = _cts.Token;
+        Task.Run(() => AcceptLoop(listener, token));
     }
 
     public void Stop()
@@ -32,14 +63,15 @@ public sealed class HttpGraphQlServer
         try
         {
             _cts?.Cancel();
-            if (_listener != null && _listener.IsListening)
+            if (_listener != null)
             {
-                _listener.Stop();
+                if (_listener.IsListening) _listener.Stop();
                 _listener.Close();
             }
         }
         catch
         {
+            // ignore
         }
         finally
         {
@@ -48,141 +80,215 @@ public sealed class HttpGraphQlServer
         }
     }
 
-    private void Run(int port)
+    private ISchema BuildSchema()
     {
-        _cts = new CancellationTokenSource();
-        var token = _cts.Token;
-
-        _listener = new HttpListener();
-        _listener.Prefixes.Add($"http://localhost:{port}/");
-        _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
-
-        try
-        {
-            _listener.Start();
-        }
-        catch
-        {
-            return;
-        }
-
         var schema = new Schema
         {
             Query = new RevitQueryProvider(_getDoc).GetQuery(),
             Mutation = new RevitMutationProvider(_getDoc).GetMutation()
         };
-        var executer = new DocumentExecuter();
+        schema.Initialize();
+        return schema;
+    }
 
-        while (!token.IsCancellationRequested)
+    private async Task AcceptLoop(HttpListener listener, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested && listener.IsListening)
         {
-            HttpListenerContext? ctx = null;
+            HttpListenerContext ctx;
             try
             {
-                ctx = _listener.GetContext();
+                ctx = await listener.GetContextAsync().ConfigureAwait(false);
             }
             catch (ObjectDisposedException)
             {
                 break;
             }
-            catch
+            catch (HttpListenerException)
             {
-                if (token.IsCancellationRequested) break;
+                if (token.IsCancellationRequested || !listener.IsListening) break;
                 continue;
             }
+            catch (InvalidOperationException)
+            {
+                break;
+            }
 
+            _ = Task.Run(() => SafeHandle(ctx));
+        }
+    }
+
+    private void SafeHandle(HttpListenerContext ctx)
+    {
+        try
+        {
+            HandleRequest(ctx);
+        }
+        catch (Exception ex)
+        {
             try
             {
-                HandleRequest(ctx, schema, executer);
+                WriteJson(ctx.Response, 500, JsonConvert.SerializeObject(new
+                {
+                    errors = new[] { new { message = "Internal Server Error: " + ex.Message } }
+                }));
             }
-            catch (Exception ex)
+            catch
             {
-                try
-                {
-                    var res = ctx.Response;
-                    res.StatusCode = 500;
-                    res.ContentType = "application/json";
-                    var payload = JsonConvert.SerializeObject(new
-                    {
-                        errors = new[] { new { message = "Internal Server Error", detail = ex.Message } }
-                    });
-                    var bytes = Encoding.UTF8.GetBytes(payload);
-                    res.OutputStream.Write(bytes, 0, bytes.Length);
-                    res.OutputStream.Close();
-                }
-                catch
-                {
-                }
+                // client gone
             }
         }
     }
 
-    private static void HandleRequest(HttpListenerContext ctx, ISchema schema, IDocumentExecuter executer)
+    private void HandleRequest(HttpListenerContext ctx)
     {
         var req = ctx.Request;
         var res = ctx.Response;
+        var path = req.Url?.AbsolutePath?.TrimEnd('/') ?? string.Empty;
 
-        // Health endpoint
-        if (req.HttpMethod == "GET" && (req.Url?.AbsolutePath == "/" || req.Url?.AbsolutePath == "/health"))
+        // Browsers always send Origin on cross-site requests: refuse them, so a web page cannot drive Revit
+        // (this API can modify the model and run code). No CORS headers are ever sent.
+        if (!string.IsNullOrEmpty(req.Headers["Origin"]) || req.HttpMethod == "OPTIONS")
         {
-            var msg = "Revit GraphQL server is running. POST GraphQL to /graphql";
-            var bytes = Encoding.UTF8.GetBytes(msg);
-            res.ContentType = "text/plain";
-            res.OutputStream.Write(bytes, 0, bytes.Length);
-            res.OutputStream.Close();
+            WriteJson(res, 403, "{\"errors\":[{\"message\":\"Browser requests are not allowed.\"}]}");
             return;
         }
 
-        if (req.Url?.AbsolutePath != "/graphql")
+        if (req.HttpMethod == "GET" && (path == string.Empty || path == "/health"))
         {
-            res.StatusCode = 404;
-            res.OutputStream.Close();
+            WriteJson(res, 200, JsonConvert.SerializeObject(new
+            {
+                status = "ok",
+                server = "RevitMCPGraphQL",
+                graphql = $"http://localhost:{Port}/graphql",
+                pid = System.Diagnostics.Process.GetCurrentProcess().Id
+            }));
             return;
         }
 
+        if (!IsAuthorized(req))
+        {
+            WriteJson(res, 401, JsonConvert.SerializeObject(new
+            {
+                errors = new[] { new { message = @"Missing or invalid token. Send header X-Revit-MCP-Token with the token from %LOCALAPPDATA%\RevitMCPGraphQL\servers\<pid>.json" } }
+            }));
+            return;
+        }
+
+        if (path == "/schema" && req.HttpMethod == "GET")
+        {
+            var sdl = new global::GraphQL.Utilities.SchemaPrinter(_schema!).Print();
+            WriteText(res, 200, sdl, "text/plain");
+            return;
+        }
+
+        if (path != "/graphql")
+        {
+            WriteJson(res, 404, "{\"errors\":[{\"message\":\"Not found. POST GraphQL to /graphql\"}]}");
+            return;
+        }
+
+        GraphQlHttpRequest request;
         if (req.HttpMethod == "GET")
         {
-            var msg = "GraphQL endpoint. Send HTTP POST with JSON body: { query: \"...\" }";
-            var bytes = Encoding.UTF8.GetBytes(msg);
-            res.ContentType = "text/plain";
-            res.OutputStream.Write(bytes, 0, bytes.Length);
-            res.OutputStream.Close();
+            var q = req.QueryString["query"];
+            if (string.IsNullOrEmpty(q))
+            {
+                WriteText(res, 200, "GraphQL endpoint. Send HTTP POST with JSON body: { \"query\": \"...\", \"variables\": {...} }", "text/plain");
+                return;
+            }
+
+            request = new GraphQlHttpRequest
+            {
+                Query = q,
+                OperationName = req.QueryString["operationName"],
+                Variables = string.IsNullOrEmpty(req.QueryString["variables"]) ? null : JObject.Parse(req.QueryString["variables"]!)
+            };
+        }
+        else if (req.HttpMethod == "POST")
+        {
+            if (req.ContentType == null || !req.ContentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase))
+            {
+                WriteJson(res, 415, "{\"errors\":[{\"message\":\"Content-Type must be application/json\"}]}");
+                return;
+            }
+            string body;
+            using (var reader = new StreamReader(req.InputStream, Encoding.UTF8))
+                body = reader.ReadToEnd();
+            try
+            {
+                request = JsonConvert.DeserializeObject<GraphQlHttpRequest>(body) ?? new GraphQlHttpRequest();
+            }
+            catch (JsonException jex)
+            {
+                WriteJson(res, 400, JsonConvert.SerializeObject(new { errors = new[] { new { message = "Invalid JSON body: " + jex.Message } } }));
+                return;
+            }
+        }
+        else
+        {
+            WriteJson(res, 405, "{\"errors\":[{\"message\":\"Method not allowed\"}]}");
             return;
         }
 
-        if (req.HttpMethod != "POST")
+        if (string.IsNullOrWhiteSpace(request.Query))
         {
-            res.StatusCode = 405;
-            res.OutputStream.Close();
+            WriteJson(res, 400, "{\"errors\":[{\"message\":\"Missing 'query' in request body\"}]}");
             return;
         }
 
-        using var reader = new StreamReader(req.InputStream, req.ContentEncoding);
-        var body = reader.ReadToEnd();
-        var request = JsonConvert.DeserializeObject<GraphQlHttpRequest>(body) ?? new GraphQlHttpRequest();
-        var result = executer.ExecuteAsync(options =>
+        var result = _executer.ExecuteAsync(options =>
         {
-            options.Schema = schema;
-            options.Query = request.Query ?? string.Empty;
+            options.Schema = _schema;
+            options.Query = request.Query;
+            options.OperationName = request.OperationName;
             if (request.Variables != null)
             {
                 var native = (Dictionary<string, object?>)ToNative(request.Variables)!;
                 options.Variables = new Inputs(native);
             }
+            // Surface the real exception message to the client: an LLM needs it to self-correct.
+            options.UnhandledExceptionDelegate = context =>
+            {
+                var ex = context.OriginalException;
+                while (ex is AggregateException { InnerException: not null } ae) ex = ae.InnerException!;
+                if (ex is System.Reflection.TargetInvocationException { InnerException: not null } tie) ex = tie.InnerException!;
+                context.ErrorMessage = ex.Message;
+                return Task.CompletedTask;
+            };
         }).GetAwaiter().GetResult();
 
-        var jsonSettings = new Newtonsoft.Json.JsonSerializerSettings
+        WriteJson(res, 200, Serializer.Serialize(result));
+    }
+
+    private bool IsAuthorized(HttpListenerRequest req)
+    {
+        if (_token == null) return true;
+        var provided = req.Headers["X-Revit-MCP-Token"];
+        if (string.IsNullOrEmpty(provided))
         {
-            ReferenceLoopHandling = Newtonsoft.Json.ReferenceLoopHandling.Ignore,
-            NullValueHandling = Newtonsoft.Json.NullValueHandling.Include,
-            Formatting = Newtonsoft.Json.Formatting.None
-        };
-        jsonSettings.Converters.Add(new ExecutionResultJsonConverter());
-        var json = JsonConvert.SerializeObject(result, jsonSettings);
-        var outBytes = Encoding.UTF8.GetBytes(json);
-        res.ContentType = "application/json";
-        res.OutputStream.Write(outBytes, 0, outBytes.Length);
+            var auth = req.Headers["Authorization"];
+            if (auth != null && auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) provided = auth.Substring(7).Trim();
+        }
+        if (provided == null || provided.Length != _token.Length) return false;
+        var diff = 0;
+        for (var i = 0; i < provided.Length; i++) diff |= provided[i] ^ _token[i];
+        return diff == 0;
+    }
+
+    private static void WriteJson(HttpListenerResponse res, int status, string json) =>
+        WriteText(res, status, json, "application/json; charset=utf-8");
+
+    private static void WriteText(HttpListenerResponse res, int status, string text, string contentType)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        res.StatusCode = status;
+        res.ContentType = contentType;
+        res.ContentLength64 = bytes.Length;
+        res.OutputStream.Write(bytes, 0, bytes.Length);
         res.OutputStream.Close();
     }
+
     private static object? ToNative(JToken token)
     {
         return token.Type switch

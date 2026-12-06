@@ -1,0 +1,58 @@
+# Build check on every push / pull request: the add-in for each supported Revit version + the MCP server.
+# (Integration tests in TestRevitMCPGraphQL need a running Revit, so they are not run here.)
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  addin:
+    name: Add-in (Revit ${{ matrix.revit }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        revit: [2024, 2025, 2026, 2027]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ matrix.revit }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: nuget-${{ matrix.revit }}-
+      - name: Build
+        shell: pwsh
+        run: |
+          $year = ${{ matrix.revit }}
+          dotnet build RevitMCPGraphQL/RevitMCPGraphQL.csproj -c "Release R$($year % 100)" -nologo -v:minimal `
+            -p:DeployRevitAddin=false
+
+  mcp:
+    name: MCP server
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: python-mcp/requirements.txt
+      - name: Check
+        shell: pwsh
+        run: |
+          python -m pip install --quiet -r python-mcp/requirements.txt
+          python -m py_compile python-mcp/revit_mcp_server.py python-mcp/mcp_client.py
+          # the server must import and list its tools without Revit running
+          python -c "import sys; sys.path.insert(0, 'python-mcp'); import asyncio, revit_mcp_server as m; print(len(asyncio.run(m.mcp.list_tools())), 'tools')"

@@ -3,172 +3,100 @@ using System.Reflection;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Autodesk.Revit.UI;
-using Microsoft.AspNetCore.Hosting;
+using RevitMCPGraphQL.Server;
 
 namespace RevitMCPGraphQL;
 
 public class GraphQlRevitAddIn : IExternalApplication
 {
-    public static IWebHost? Host;
-
     public Result OnStartup(UIControlledApplication application)
     {
-        // Resolve load Assembly path
         AppDomain.CurrentDomain.AssemblyResolve += AssemblyResolve;
 
+        var panel = application.CreateRibbonPanel("MCP GraphQL");
+        var assemblyPath = Assembly.GetExecutingAssembly().Location;
 
-        // Add buttons to the default Add-Ins tab
-        string panelName = "MCP GraphQl";
-        RibbonPanel? panel = null;
-        panel = application.CreateRibbonPanel(panelName);
-
-        string assemblyPath = System.Reflection.Assembly.GetExecutingAssembly().Location;
-
-
-        PushButtonData startButton = new PushButtonData(
-            "StartButton",
-            "Start",
-            assemblyPath,
-            "RevitMCPGraphQL.Command.StartCommand"
-        );
-        startButton.ToolTip = "Start the GraphQL server";
-        startButton.LargeImage = DrawAGreenSquare(32, 32);
-        startButton.Image = DrawAGreenSquare(16, 16);
-        PushButtonData stopButton = new PushButtonData(
-            "StopButton",
-            "Stop",
-            assemblyPath,
-            "RevitMCPGraphQL.Command.StopCommand"
-        );
-        stopButton.ToolTip = "Stop the GraphQL server";
-        stopButton.LargeImage = DrawARedSquare(32, 32);
-        stopButton.Image = DrawAGreenSquare(16, 16);
+        var startButton = new PushButtonData("StartButton", "Start", assemblyPath, "RevitMCPGraphQL.Command.StartCommand")
+        {
+            ToolTip = "Start the Revit MCP GraphQL server (also shows the current URL if it is already running)",
+            LargeImage = DrawSquare(32, 0, 200, 0),
+            Image = DrawSquare(16, 0, 200, 0)
+        };
+        var stopButton = new PushButtonData("StopButton", "Stop", assemblyPath, "RevitMCPGraphQL.Command.StopCommand")
+        {
+            ToolTip = "Stop the Revit MCP GraphQL server",
+            LargeImage = DrawSquare(32, 220, 0, 0),
+            Image = DrawSquare(16, 220, 0, 0)
+        };
         panel.AddItem(startButton);
         panel.AddItem(stopButton);
+        panel.AddSeparator();
+        var reload = (PushButton)panel.AddItem(new PushButtonData("ReloadScripts", "Reload\nScripts", assemblyPath, "RevitMCPGraphQL.Command.ReloadScriptsCommand")
+        {
+            ToolTip = @"Re-read Documents\RevitMCPGraphQL\ribbon.json and update the 'MCP Scripts' tab (no restart). Ctrl+click a script button to edit its code."
+        });
+        var folder = (PushButton)panel.AddItem(new PushButtonData("ScriptsFolder", "Scripts\nFolder", assemblyPath, "RevitMCPGraphQL.Command.OpenScriptsFolderCommand")
+        {
+            ToolTip = @"Open the script library folder (Documents\RevitMCPGraphQL\scripts)."
+        });
+        SetLetterIcon(reload, "R", "reload");
+        SetLetterIcon(folder, "SF", "folder");
+
+        // Scripts pinned to the ribbon: Documents/RevitMCPGraphQL/ribbon.json, tab "MCP Scripts"
+        try { Ribbon.ScriptRibbon.Startup(application); }
+        catch { /* never block Revit startup */ }
+
+        // The ExternalEvent must be created in a valid API context: OnStartup is one.
+        RevitDispatcher.Init();
+        GraphQlServerManager.SetRevitVersion(application.ControlledApplication.VersionNumber);
+
+        // Auto-start so MCP clients work without clicking anything. Opt out with REVIT_MCP_AUTOSTART=0.
+        var autostart = Environment.GetEnvironmentVariable("REVIT_MCP_AUTOSTART");
+        if (!string.Equals(autostart, "0", StringComparison.Ordinal) &&
+            !string.Equals(autostart, "false", StringComparison.OrdinalIgnoreCase))
+        {
+            try { GraphQlServerManager.StartServer(); }
+            catch { /* user can still start it from the ribbon */ }
+        }
 
         return Result.Succeeded;
     }
-    public BitmapImage DrawAGreenSquare(int w, int h)
-    {
-        int width = w;
-        int height = h;
-
-        // Create a WriteableBitmap
-        var writeableBitmap = new WriteableBitmap(
-            width,
-            height,
-            96, // DPI X
-            96, // DPI Y
-            PixelFormats.Bgra32,
-            null);
-
-        // Fill pixel data with green color
-        var pixelData = new byte[width * height * 4];
-        for (int i = 0; i < pixelData.Length; i += 4)
-        {
-            pixelData[i] = 0;       // Blue
-            pixelData[i + 1] = 255; // Green
-            pixelData[i + 2] = 0;   // Red
-            pixelData[i + 3] = 255; // Alpha
-        }
-
-        // Write the pixel data to the bitmap
-        writeableBitmap.WritePixels(
-            new System.Windows.Int32Rect(0, 0, width, height),
-            pixelData,
-            width * 4,
-            0);
-
-        // Convert WriteableBitmap to BitmapImage
-        var bitmapImage = new BitmapImage();
-        using (var stream = new MemoryStream())
-        {
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(writeableBitmap));
-            encoder.Save(stream);
-            stream.Position = 0;
-
-            bitmapImage.BeginInit();
-            bitmapImage.CacheOption = BitmapCacheOption.OnLoad;
-            bitmapImage.StreamSource = stream;
-            bitmapImage.EndInit();
-            bitmapImage.Freeze(); // Make it thread-safe
-        }
-
-        return bitmapImage;
-    }
-    public BitmapImage DrawARedSquare(int w, int h)
-    {
-        int width = w;
-        int height = h;
-
-        // Create WriteableBitmap
-        var writeableBitmap = new WriteableBitmap(
-            width,
-            height,
-            96,
-            96,
-            PixelFormats.Bgra32,
-            null);
-
-        // Fill pixel data with red color
-        var pixelData = new byte[width * height * 4];
-        for (int i = 0; i < pixelData.Length; i += 4)
-        {
-            pixelData[i] = 0;       // Blue
-            pixelData[i + 1] = 0;   // Green
-            pixelData[i + 2] = 255; // Red
-            pixelData[i + 3] = 255; // Alpha
-        }
-
-        // Write pixels to bitmap
-        writeableBitmap.WritePixels(
-            new System.Windows.Int32Rect(0, 0, width, height),
-            pixelData,
-            width * 4,
-            0);
-
-        // Convert WriteableBitmap to BitmapImage
-        var bitmapImage = new BitmapImage();
-        using (var stream = new MemoryStream())
-        {
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(writeableBitmap));
-            encoder.Save(stream);
-            stream.Position = 0;
-
-            bitmapImage.BeginInit();
-            bitmapImage.CacheOption = BitmapCacheOption.OnLoad;
-            bitmapImage.StreamSource = stream;
-            bitmapImage.EndInit();
-            bitmapImage.Freeze();
-        }
-
-        return bitmapImage;
-    }
-
 
     public Result OnShutdown(UIControlledApplication application)
     {
-        Host?.StopAsync().Wait();
+        GraphQlServerManager.Shutdown();
         return Result.Succeeded;
     }
 
-    private static readonly string AssemblyLocation = Assembly.GetExecutingAssembly().Location;
-    private static readonly string AssemblyDirectory = Path.GetDirectoryName(AssemblyLocation);
-    private static string GetPathInAssemblyDirectory(string filename) => Path.Combine(AssemblyDirectory, filename);
-
-    private static Assembly? AssemblyResolve(object sender, ResolveEventArgs args)
+    private static void SetLetterIcon(PushButton button, string text, string seed)
     {
-        // You could either check for input argument against a hardcoded
-        // list of dlls (in your case Microsoft.Bcl.AsyncInterfaces.dll)
-        // or like below, check if the dll attempted to be loaded (as
-        // per to the input argument is something you bundled.
-        string filename = args.Name.Split(',')[0] + ".dll".ToLower();
-        string assemblyFilename = GetPathInAssemblyDirectory(filename);
-        if (!File.Exists(assemblyFilename))
-            return null;
+        var color = Ribbon.ScriptRibbon.ColorFor(seed);
+        button.LargeImage = Ribbon.ScriptRibbon.LetterIcon(32, text, color);
+        button.Image = Ribbon.ScriptRibbon.LetterIcon(16, text, color);
+    }
 
-        return Assembly.LoadFrom(assemblyFilename);
+    private static BitmapSource DrawSquare(int size, byte r, byte g, byte b)
+    {
+        var bitmap = new WriteableBitmap(size, size, 96, 96, PixelFormats.Bgra32, null);
+        var pixels = new byte[size * size * 4];
+        for (var i = 0; i < pixels.Length; i += 4)
+        {
+            pixels[i] = b;
+            pixels[i + 1] = g;
+            pixels[i + 2] = r;
+            pixels[i + 3] = 255;
+        }
+        bitmap.WritePixels(new System.Windows.Int32Rect(0, 0, size, size), pixels, size * 4, 0);
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    private static readonly string AssemblyDirectory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
+
+    private static Assembly? AssemblyResolve(object? sender, ResolveEventArgs args)
+    {
+        var filename = new AssemblyName(args.Name).Name + ".dll";
+        var path = Path.Combine(AssemblyDirectory, filename);
+        return File.Exists(path) ? Assembly.LoadFrom(path) : null;
     }
 }

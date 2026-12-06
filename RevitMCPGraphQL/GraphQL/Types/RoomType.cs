@@ -11,6 +11,10 @@ public sealed class RoomType : ObjectGraphType<RoomDto>
         Field(x => x.Id).Description("Room ID");
         Field(x => x.Name, nullable: true).Description("Room name");
         Field(x => x.Number, nullable: true).Description("Room number");
+        Field(x => x.Area, nullable: true).Description("Room area formatted in project units (e.g. \"25.00 m²\"). 0/empty means unplaced or not enclosed.");
+        Field(x => x.AreaInternal, nullable: true).Description("Room area in Revit internal units (square feet).");
+        Field(x => x.LevelName, nullable: true).Description("Level name");
+        Field(x => x.LevelId, nullable: true).Description("Level element id");
          Field<StringMapScalarType>("parameters")
             .Resolve(context =>
             {

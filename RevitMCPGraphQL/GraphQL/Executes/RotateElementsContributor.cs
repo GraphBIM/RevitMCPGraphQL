@@ -1,6 +1,7 @@
 using GraphQL;
 using GraphQL.Types;
 using RevitMCPGraphQL.GraphQL.Executes.Inputs;
+using RevitMCPGraphQL.RevitUtils;
 
 namespace RevitMCPGraphQL.GraphQL.Executes;
 
@@ -9,6 +10,7 @@ internal sealed class RotateElementsContributor : IMutationContributor
     public void Register(ObjectGraphType mutation, Func<Document?> getDoc)
     {
         mutation.Field<BooleanGraphType>("rotateElements")
+            .Description("Rotate elements around an axis through 'point' (internal units, feet). Angle in radians; axis usually {x:0,y:0,z:1}.")
             .Arguments(new QueryArguments(
                 new QueryArgument<NonNullGraphType<ListGraphType<NonNullGraphType<IdGraphType>>>> { Name = "elementIds" },
                 new QueryArgument<NonNullGraphType<PointInputType>> { Name = "point" },
@@ -17,35 +19,18 @@ internal sealed class RotateElementsContributor : IMutationContributor
             ))
             .Resolve(ctx =>
             {
-                var doc = getDoc();
-                if (doc == null) return false;
                 var ids = ctx.GetArgument<List<long>>("elementIds");
                 var p = ctx.GetArgument<Dictionary<string, object>>("point");
                 var a = ctx.GetArgument<Dictionary<string, object>>("axis");
                 var angle = ctx.GetArgument<double>("angle");
-                var px = Convert.ToDouble(p["x"]);
-                var py = Convert.ToDouble(p["y"]);
-                var pz = Convert.ToDouble(p["z"]);
-                var ax = Convert.ToDouble(a["x"]);
-                var ay = Convert.ToDouble(a["y"]);
-                var az = Convert.ToDouble(a["z"]);
-                return RevitDispatcher.Invoke(() =>
+                var origin = new XYZ(Convert.ToDouble(p["x"]), Convert.ToDouble(p["y"]), Convert.ToDouble(p["z"]));
+                var axis = new XYZ(Convert.ToDouble(a["x"]), Convert.ToDouble(a["y"]), Convert.ToDouble(a["z"]));
+                if (axis.IsZeroLength()) throw new ExecutionError("Axis must not be a zero vector.");
+                return RevitTx.Run(getDoc, "Rotate Elements", doc =>
                 {
-                    using var t = new Transaction(doc, "Rotate Elements");
-                    t.Start();
-                    try
-                    {
-                        var line = Line.CreateUnbound(new XYZ(px, py, pz), new XYZ(ax, ay, az));
-                        var eidList = ids.Select(id => new ElementId(id)).ToList();
-                        ElementTransformUtils.RotateElements(doc, eidList, line, angle);
-                        t.Commit();
-                        return true;
-                    }
-                    catch
-                    {
-                        t.RollBack();
-                        return false;
-                    }
+                    var eids = ids.Select(id => RevitTx.GetElement(doc, id).Id).ToList();
+                    ElementTransformUtils.RotateElements(doc, eids, Line.CreateUnbound(origin, axis.Normalize()), angle);
+                    return true;
                 });
             });
     }

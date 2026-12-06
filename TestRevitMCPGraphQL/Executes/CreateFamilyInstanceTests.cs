@@ -7,11 +7,10 @@ namespace TestRevitMCPGraphQL.Executes;
 public class CreateFamilyInstanceTests : BaseGraphQLTest
 {
     [Test]
-    public async Task CreateFamilyInstance_InvalidSymbol_ReturnsNull()
+    public async Task CreateFamilyInstance_InvalidSymbol_ReturnsError()
     {
         const string m = "mutation($symbolId:ID!,$loc:PointInput!){ createFamilyInstance(symbolId:$symbolId, location:$loc) }";
-        var data = await PostGraphQlAsync(m, new { symbolId = -1, loc = new { x = 0.0, y = 0.0, z = 0.0 } });
-        Assert.That(data, Is.Not.Null);
-        Assert.That(data!["createFamilyInstance"]?.GetValue<string?>(), Is.Null);
+        var error = await PostGraphQlExpectErrorAsync(m, new { symbolId = -1, loc = new { x = 0.0, y = 0.0, z = 0.0 } });
+        Assert.That(error, Is.Not.Empty, "Invalid input must produce a descriptive GraphQL error");
     }
 }
