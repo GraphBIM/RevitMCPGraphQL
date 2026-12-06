@@ -7,11 +7,10 @@ namespace TestRevitMCPGraphQL.Executes;
 public class SetElementTypeTests : BaseGraphQLTest
 {
     [Test]
-    public async Task SetElementType_InvalidIds_ReturnsFalse()
+    public async Task SetElementType_InvalidIds_ReturnsError()
     {
         const string m = "mutation($elementId:ID!,$typeId:ID!){ setElementType(elementId:$elementId, typeId:$typeId) }";
-        var data = await PostGraphQlAsync(m, new { elementId = -1, typeId = -1 });
-        Assert.That(data, Is.Not.Null);
-        Assert.That(data!["setElementType"]?.GetValue<bool>(), Is.False);
+        var error = await PostGraphQlExpectErrorAsync(m, new { elementId = -1, typeId = -1 });
+        Assert.That(error, Is.Not.Empty, "Invalid input must produce a descriptive GraphQL error");
     }
 }

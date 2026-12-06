@@ -8,12 +8,13 @@ Usage:
     client = MCPClient(command="python", args=["revit_mcp_server.py"])
     
     # Or use the direct GraphQL HTTP client (legacy mode)
-    client = RevitGraphQLClient(url="http://localhost:5000/graphql")
+    client = RevitGraphQLClient()  # port + token auto-discovered
 """
 
 import asyncio
 import json
 import logging
+import os
 import sys
 from typing import Any, Dict, List, Optional
 
@@ -159,6 +160,24 @@ class MCPClient:
         return await self.call_tool("active_view_and_selection")
 
 
+def _discover():
+    """Return (url, token) of the most recent running Revit session, or (None, None)."""
+    folder = os.path.join(os.environ.get("LOCALAPPDATA", ""), "RevitMCPGraphQL", "servers")
+    try:
+        files = sorted((os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".json")),
+                       key=os.path.getmtime, reverse=True)
+    except OSError:
+        return None, None
+    for f in files:
+        try:
+            with open(f, encoding="utf-8") as fh:
+                info = json.load(fh)
+            return info.get("url"), info.get("token")
+        except (OSError, ValueError):
+            continue
+    return None, None
+
+
 class RevitGraphQLClient:
     """
     Legacy HTTP client for direct GraphQL queries to Revit GraphQL server.
@@ -167,18 +186,22 @@ class RevitGraphQLClient:
     Use MCPClient for MCP-compliant interactions.
     """
     
-    def __init__(self, url: str = "http://localhost:5000/graphql"):
-        """
+    def __init__(self, url: Optional[str] = None, token: Optional[str] = None):
+        r"""
         Initialize the HTTP GraphQL client.
-        
+
         Args:
-            url: The GraphQL endpoint URL
+            url: The GraphQL endpoint URL. Default: read from the add-in's discovery file
+                 (%LOCALAPPDATA%\RevitMCPGraphQL\servers\<pid>.json), else http://localhost:5000/graphql
+            token: Session token (header X-Revit-MCP-Token). Default: REVIT_MCP_TOKEN or the discovery file.
         """
         if not REQUESTS_AVAILABLE:
             raise ImportError("requests not installed. Install with: pip install requests")
-        
-        self.url = url
-        logger.info(f"Initialized GraphQL client for {url}")
+
+        found_url, found_token = _discover()
+        self.url = url or found_url or "http://localhost:5000/graphql"
+        self.token = token or os.environ.get("REVIT_MCP_TOKEN") or found_token
+        logger.info(f"Initialized GraphQL client for {self.url}")
 
     def run_query(self, query: str, variables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Execute a GraphQL query."""
@@ -187,18 +210,22 @@ class RevitGraphQLClient:
             payload["variables"] = variables
         
         try:
-            response = requests.post(self.url, json=payload, timeout=10)
+            headers = {"X-Revit-MCP-Token": self.token} if self.token and self.token != "none" else {}
+            response = requests.post(self.url, json=payload, headers=headers, timeout=120)
             return response.json()
         except requests.exceptions.RequestException as e:
-            logger.error(f"Request failed: {e}", file=sys.stderr)
+            logger.error(f"Request failed: {e}")
             return {"error": str(e)}
         except Exception as e:
-            logger.error(f"Unexpected error: {e}", file=sys.stderr)
+            logger.error(f"Unexpected error: {e}")
             return {"error": str(e), "raw": response.text if 'response' in locals() else None}
 
     def health(self) -> Dict[str, Any]:
         """Get health status."""
-        return self.run_query("{ health }")
+        try:
+            return requests.get(self.url.rsplit("/", 1)[0] + "/health", timeout=5).json()
+        except requests.exceptions.RequestException as e:
+            return {"error": str(e)}
 
     def categories(self) -> Dict[str, Any]:
         """Get categories."""
@@ -296,11 +323,11 @@ if __name__ == "__main__":
     
     if args.mode == "mcp":
         if not MCP_AVAILABLE:
-            print("ERROR: MCP SDK not available. Install with: pip install mcp", file=sys.stderr)
+            print("ERROR: MCP SDK not available. Install with: pip install mcp")
             sys.exit(1)
         asyncio.run(main_mcp_example())
     else:
         if not REQUESTS_AVAILABLE:
-            print("ERROR: requests not available. Install with: pip install requests", file=sys.stderr)
+            print("ERROR: requests not available. Install with: pip install requests")
             sys.exit(1)
         main_http_example()

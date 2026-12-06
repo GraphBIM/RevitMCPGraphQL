@@ -1,5 +1,6 @@
 using GraphQL;
 using GraphQL.Types;
+using RevitMCPGraphQL.RevitUtils;
 
 namespace RevitMCPGraphQL.GraphQL.Executes;
 
@@ -8,7 +9,7 @@ internal sealed class CreateSheetContributor : IMutationContributor
     public void Register(ObjectGraphType mutation, Func<Document?> getDoc)
     {
         mutation.Field<IdGraphType>("createSheet")
-            .Description("Create a sheet (optionally with title block type). Returns the new sheet Id or null.")
+            .Description("Create a sheet. titleBlockTypeId: a title block FamilySymbol id (see familyTypes with categoryName 'Title Blocks'); omitted = no title block. Returns the new sheet id.")
             .Arguments(new QueryArguments(
                 new QueryArgument<IdGraphType> { Name = "titleBlockTypeId" },
                 new QueryArgument<StringGraphType> { Name = "sheetNumber" },
@@ -16,41 +17,25 @@ internal sealed class CreateSheetContributor : IMutationContributor
             ))
             .Resolve(ctx =>
             {
-                var doc = getDoc();
-                if (doc == null) return (object?)null;
                 var tbId = ctx.GetArgument<long?>("titleBlockTypeId");
                 var number = ctx.GetArgument<string?>("sheetNumber");
                 var name = ctx.GetArgument<string?>("sheetName");
-                return RevitDispatcher.Invoke<object?>(() =>
+                if (tbId is <= 0)
+                    throw new ExecutionError($"Invalid titleBlockTypeId {tbId}. Omit it for a sheet without title block, or use a 'Title Blocks' family type id from familyTypes.");
+                return RevitTx.Run<object?>(getDoc, "Create Sheet", doc =>
                 {
-                    using var t = new Transaction(doc, "Create Sheet");
-                    t.Start();
-                    try
+                    var tbTypeId = ElementId.InvalidElementId;
+                    if (tbId is > 0)
                     {
-                        ViewSheet sheet;
-                        if (tbId.HasValue)
-                        {
-                            var titleBlock = doc.GetElement(new ElementId(tbId.Value)) as FamilySymbol;
-                            if (titleBlock == null) { t.RollBack(); return (object?)null; }
-                            if (!titleBlock.IsActive) titleBlock.Activate();
-                            sheet = ViewSheet.Create(doc, titleBlock.Id);
-                        }
-                        else
-                        {
-                            sheet = ViewSheet.Create(doc, ElementId.InvalidElementId);
-                        }
-
-                        if (sheet == null) { t.RollBack(); return (object?)null; }
-                        if (!string.IsNullOrWhiteSpace(number)) sheet.SheetNumber = number;
-                        if (!string.IsNullOrWhiteSpace(name)) sheet.Name = name;
-                        t.Commit();
-                        return (object?)(long)sheet.Id.Value;
+                        var titleBlock = RevitTx.GetElement<FamilySymbol>(doc, tbId.Value);
+                        if (!titleBlock.IsActive) titleBlock.Activate();
+                        tbTypeId = titleBlock.Id;
                     }
-                    catch
-                    {
-                        t.RollBack();
-                        return (object?)null;
-                    }
+                    var sheet = ViewSheet.Create(doc, tbTypeId)
+                                ?? throw new ExecutionError("Revit could not create the sheet.");
+                    if (!string.IsNullOrWhiteSpace(number)) sheet.SheetNumber = number;
+                    if (!string.IsNullOrWhiteSpace(name)) sheet.Name = name;
+                    return sheet.Id.Value;
                 });
             });
     }

@@ -1,3 +1,3 @@
-# Python dependencies for the Revit GraphQL MCP server
-fastmcp>=0.2.0
-requests>=2.31.0
+# Python dependencies for the Revit MCP server (official MCP Python SDK)
+mcp>=1.10,<2  # 2.x renamed FastMCP and changed APIs
+httpx>=0.27

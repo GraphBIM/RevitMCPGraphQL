@@ -1,0 +1,73 @@
+# Release: push a tag like v1.2.0 (or run it by hand) to build the single-file installer
+#   RevitMCPGraphQL-<version>-Setup.exe
+# and publish it on the GitHub Releases page. Users download that one file and run it.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (e.g. 1.2.0). Run by hand, the installer is only kept as a workflow artifact.'
+        required: true
+        default: '0.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $v = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.version }}' } else { '${{ github.ref_name }}' }
+          "value=$($v.TrimStart('v'))" >> $env:GITHUB_OUTPUT
+
+      - name: Build installer
+        shell: pwsh
+        run: ./build/package.ps1 -Version '${{ steps.version.outputs.value }}' -Python python
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RevitMCPGraphQL-${{ steps.version.outputs.value }}-Setup
+          path: dist/RevitMCPGraphQL-*-Setup.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/RevitMCPGraphQL-*-Setup.exe
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            ## Install
+            1. Download **RevitMCPGraphQL-${{ steps.version.outputs.value }}-Setup.exe** below and run it (no admin rights, no Python needed).
+               Windows SmartScreen may warn because the file is not code-signed: click *More info* > *Run anyway*.
+            2. Restart Claude Desktop.
+            3. Open a project in Revit (2024–2027) and ask Claude about your model.
+
+            Uninstall from Windows Settings > Apps > Revit MCP GraphQL. Your scripts in `Documents\RevitMCPGraphQL` are kept.
