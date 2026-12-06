@@ -16,6 +16,7 @@ internal sealed class FamilyInstancesQueryContributor : IQueryContributor
                 new QueryArgument<StringGraphType> { Name = "familyName" },
                 new QueryArgument<StringGraphType> { Name = "typeName" },
                 new QueryArgument<IntGraphType> { Name = "limit" },
+                ElementDtoBuilder.OffsetArgument(),
                 new QueryArgument<IdGraphType> { Name = "documentId", Description = "Optional: RevitLinkInstance element id. If omitted or invalid, uses the active document." }
             ))
             .Resolve(ctx =>
@@ -24,7 +25,10 @@ internal sealed class FamilyInstancesQueryContributor : IQueryContributor
                 var familyName = ctx.GetArgument<string>("familyName");
                 var typeName = ctx.GetArgument<string>("typeName");
                 var limit = ctx.GetArgument<int?>("limit");
+                var offset = ctx.GetArgument<int?>("offset");
                 var documentId = ctx.GetArgument<long?>("documentId");
+                // parameters are the expensive part: only for the page, and only when asked for
+                var wantParams = ctx.SubFields == null || ctx.SubFields.ContainsKey("parameters");
 
                 return RevitDispatcher.Invoke(() =>
                 {
@@ -42,27 +46,30 @@ internal sealed class FamilyInstancesQueryContributor : IQueryContributor
                     if (!string.IsNullOrEmpty(typeName))
                         inst = inst.Where(i => i.Symbol?.Name == typeName);
 
-                    var list = inst.Select(i => new FamilyInstanceDto
+                    // Sort on cheap keys, page, then build DTOs for the page only.
+                    var page = ElementDtoBuilder.ApplyPage(inst
+                            .Select(i => (i, family: i.Symbol?.Family?.Name, type: i.Symbol?.Name, name: i.Name))
+                            .OrderBy(x => x.family)
+                            .ThenBy(x => x.type)
+                            .ThenBy(x => x.name)
+                            .ThenBy(x => x.i.Id.Value),
+                        limit, offset);
+
+                    return page.Select(x => new FamilyInstanceDto
                         {
-                            Id = i.Id?.Value ?? 0,
-                            Name = i.Name,
-                            FamilyName = i.Symbol?.Family?.Name,
-                            TypeName = i.Symbol?.Name,
-                            CategoryName = i.Category?.Name,
-                            LevelId = i.LevelId?.Value,
-                            Parameters = i.Parameters
+                            Id = x.i.Id.Value,
+                            Name = x.name,
+                            FamilyName = x.family,
+                            TypeName = x.type,
+                            CategoryName = x.i.Category?.Name,
+                            LevelId = x.i.LevelId?.Value,
+                            Parameters = !wantParams ? new List<ParameterDto>() : x.i.Parameters
                                 .Cast<Parameter>()
                                 .Where(p => p?.Definition != null)
                                 .Select(p => new ParameterDto { Name = p.Definition!.Name, Value = p.AsValueString() })
                                 .ToList()
                         })
-                        .OrderBy(i => i.FamilyName)
-                        .ThenBy(i => i.TypeName)
-                        .ThenBy(i => i.Name)
                         .ToList();
-
-                    if (limit.HasValue) list = list.Take(limit.Value).ToList();
-                    return list;
                 });
             });
     }

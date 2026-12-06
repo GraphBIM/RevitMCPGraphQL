@@ -14,11 +14,13 @@ internal sealed class RoomsQueryContributor : IQueryContributor
         query.Field<ListGraphType<RoomType>>("rooms")
             .Arguments(new QueryArguments(
                 new QueryArgument<IntGraphType> { Name = "limit" },
+                ElementDtoBuilder.OffsetArgument(),
                     new QueryArgument<IdGraphType> { Name = "documentId", Description = "Optional: RevitLinkInstance element id. If omitted or invalid, uses the active document." }
             ))
             .Resolve(context =>
         {
             var limit = context.GetArgument<int?>("limit");
+            var offset = context.GetArgument<int?>("offset");
             var sub = context.SubFields;
             var wantBoundaries = sub == null || sub.ContainsKey("boundaries");
             var wantInside = sub == null || sub.ContainsKey("elementsInside");
@@ -33,7 +35,7 @@ internal sealed class RoomsQueryContributor : IQueryContributor
                     .OfCategory(BuiltInCategory.OST_Rooms)
                     .WhereElementIsNotElementType()
                     .OfType<SpatialElement>();
-                var list = ElementDtoBuilder.ApplyLimit(rooms, limit)
+                var list = ElementDtoBuilder.ApplyPage(rooms, limit, offset)
                     .Select(r =>
                     {
                         // Build parameters

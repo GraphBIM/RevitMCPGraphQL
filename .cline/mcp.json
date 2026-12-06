@@ -3,7 +3,7 @@
     "revit": {
       "command": "py",
       "args": ["c:\Users\chuon\RiderProjects\RevitMCPGraphQL\python-mcp\revit_mcp_server.py"],
-      "env": { "REVIT_GRAPHQL_TIMEOUT": "120" },
+      "env": { "REVIT_GRAPHQL_TIMEOUT": "780" },
       "disabled": false,
       "autoApprove": [
         "revit_status", "model_overview", "active_view_and_selection", "categories", "elements",

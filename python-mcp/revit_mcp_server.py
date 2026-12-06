@@ -12,7 +12,7 @@ Parameter values are read/written as display strings in project units (e.g. "300
 
 Environment:
   REVIT_GRAPHQL_URL       fixed endpoint (skips discovery)
-  REVIT_GRAPHQL_TIMEOUT   request timeout in seconds (default 120)
+  REVIT_GRAPHQL_TIMEOUT   request timeout in seconds (default 780, above the add-in limits)
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ import sys
 from typing import Any, Optional
 
 import httpx
+
+import result_store
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 
@@ -37,6 +39,10 @@ Workflow tips:
 - Start with `revit_status` (connection + active document) or `model_overview`.
 - Prefer narrow queries: filter `elements` by category/family/type/level and request parameters only when needed
   (`parameter_names` keeps responses small). Page with `limit`/`offset`.
+- Big answers are NOT returned inline: they are saved and you get a `storedResult` handle (rows, columns,
+  sample, column stats). Work on it with `summarize_result` (counts/sums by group, on all rows),
+  `read_result` (filtered pages, chosen columns) and `export_result` (CSV for the user) - don't re-query Revit.
+  For whole-model statistics use limit=0 on `elements` / `family_instances` / `rooms`, then summarize_result.
 - Category names: display names ("Walls", "Doors") or BuiltInCategory names ("OST_Walls"); `categories` lists them.
 - Geometry (locations, bounding boxes, move vectors) is in Revit internal units: FEET. 1 m = 3.28084 ft.
 - Parameter values are strings in project display units; when writing a number you may include a unit ("3000 mm").
@@ -51,7 +57,9 @@ Workflow tips:
 
 mcp = FastMCP("revit", instructions=INSTRUCTIONS)
 
-TIMEOUT = float(os.environ.get("REVIT_GRAPHQL_TIMEOUT", "120"))
+# Longer than the add-in's own limits (120 s to start + 600 s to run): the add-in answers first, with a precise
+# message (cancelled before it started, or still running). This only catches a Revit that stopped answering.
+TIMEOUT = float(os.environ.get("REVIT_GRAPHQL_TIMEOUT", "780"))
 _fixed_url: Optional[str] = os.environ.get("REVIT_GRAPHQL_URL") or None
 _selected_url: Optional[str] = None
 _selected_token: Optional[str] = None
@@ -182,8 +190,8 @@ async def gql(query: str, variables: Optional[dict[str, Any]] = None) -> Any:
             r = await client.post(url, json=payload, headers=_headers())
         except httpx.TimeoutException:
             raise RevitError(
-                f"Revit did not answer within {TIMEOUT:.0f}s. It may be busy (modal dialog open, long command). "
-                "Ask the user to check Revit, or narrow the query (limit, filters)."
+                f"Revit did not answer within {TIMEOUT:.0f}s. The request may still be running there: do not resend a "
+                "change. Ask the user to check Revit, or narrow the query (limit, filters)."
             )
         except httpx.HTTPError as ex:
             _selected_url = None
@@ -214,7 +222,7 @@ def _page(items: Optional[list], limit: Optional[int], offset: int = 0) -> dict[
     out: dict[str, Any] = {"total": total, "count": len(page), "items": page}
     if end < total:
         out["next_offset"] = end
-    return out
+    return result_store.offer(out, sys._getframe(1).f_code.co_name)
 
 
 def _list_result(items: Optional[list], limit: Optional[int], offset: int) -> dict[str, Any]:
@@ -223,7 +231,7 @@ def _list_result(items: Optional[list], limit: Optional[int], offset: int) -> di
     out: dict[str, Any] = {"count": len(items), "offset": offset, "items": items}
     if limit and len(items) >= limit:
         out["next_offset"] = offset + len(items)
-    return out
+    return result_store.offer(out, sys._getframe(1).f_code.co_name)
 
 
 def _element_fields(include_parameters: bool, include_bbox: bool) -> str:
@@ -288,8 +296,79 @@ async def get_schema(type_name: Optional[str] = None) -> str:
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
 async def graphql_query(query: str, variables: Optional[dict[str, Any]] = None) -> Any:
-    """Run any GraphQL query or mutation against Revit (see `get_schema`). Mutations modify the model."""
-    return await gql(query, variables)
+    """Run any GraphQL query or mutation against Revit (see `get_schema`). Mutations modify the model.
+    On big models pass `limit`/`offset` to list fields. A large answer is saved as a stored result
+    (see read_result / summarize_result) instead of being returned."""
+    return result_store.offer(await gql(query, variables), "graphql", {"query": query[:500]})
+
+
+# ---- Stored results: big answers are saved to a file and returned as a handle -----------------------------------
+
+@mcp.tool(annotations=READ)
+async def read_result(
+    result_id: str,
+    offset: int = 0,
+    limit: int = 50,
+    columns: Optional[list[str]] = None,
+    where: Optional[dict[str, Any]] = None,
+    sort_by: Optional[str] = None,
+    descending: bool = False,
+) -> Any:
+    """Read rows of a stored result (returned as `storedResult` by a tool whose answer was too large), without
+    asking Revit again. Rows are flat: nested fields become 'bbox.minX', 'parameters.Area'...
+    columns: only these columns (keeps pages small). where: {"column": value} filters, case-insensitive:
+    'Level 1', wildcards 'Basic Wall*', a list = any of, '>10' / '<=2.5' / '!=x' compare.
+    Prefer summarize_result for counts and totals."""
+    return result_store.read(result_id, offset, limit, columns, where, sort_by, descending)
+
+
+@mcp.tool(annotations=READ)
+async def summarize_result(
+    result_id: str,
+    group_by: Optional[list[str]] = None,
+    sum: Optional[list[str]] = None,
+    where: Optional[dict[str, Any]] = None,
+    top: int = 100,
+) -> Any:
+    """Count rows of a stored result per group and add up numeric columns, computed on the full data
+    (e.g. group_by=['categoryName','parameters.Level'], sum=['parameters.Area']). Values like '12.5 m²' count
+    as numbers; the unit is reported. Use this instead of reading every row."""
+    return result_store.summarize(result_id, group_by, sum, where, top)
+
+
+@mcp.tool(annotations=WRITE)
+async def export_result(
+    result_id: str,
+    columns: Optional[list[str]] = None,
+    where: Optional[dict[str, Any]] = None,
+    path: Optional[str] = None,
+) -> Any:
+    """Write a stored result as a CSV file the user can open in Excel (UTF-8). Default location:
+    Documents/RevitMCPGraphQL/results/<id>.csv. Give the user the path."""
+    return result_store.export_csv(result_id, columns, where, path)
+
+
+@mcp.tool(annotations=READ)
+async def list_results(limit: int = 30) -> Any:
+    """Stored results, newest first (kept 7 days)."""
+    return result_store.list_stored(limit)
+
+
+FETCH_ALL_PAGE = int(os.environ.get("REVIT_MCP_FETCH_PAGE", "1000"))
+
+
+async def _fetch_all(query: str, variables: dict[str, Any], field: str) -> list:
+    """Every item of a paged list field, read in pages: each request stays short, so Revit stays responsive
+    between pages and no single request hits the time limit."""
+    items: list = []
+    offset = 0
+    while True:
+        data = await gql(query, {**variables, "l": FETCH_ALL_PAGE, "o": offset})
+        page = data[field] or []
+        items.extend(page)
+        if len(page) < FETCH_ALL_PAGE:
+            return items
+        offset += len(page)
 
 
 # --------------------------------------------------------------------------------------------
@@ -344,7 +423,8 @@ async def elements(
 ) -> Any:
     """Find model elements (instances). Filters: category ('Walls' / 'OST_Walls'), family_name, type_name, level_id,
     in_active_view. Set include_parameters (optionally restricted with parameter_names) to get parameter values,
-    include_bbox for bounding boxes (feet). numeric_values=True returns numbers without unit symbols."""
+    include_bbox for bounding boxes (feet). numeric_values=True returns numbers without unit symbols.
+    limit=0 reads ALL matching items (in pages, Revit stays responsive); a big answer comes back as a stored result."""
     want_params = include_parameters or bool(parameter_names)
     q = (
         "query($c:String,$f:String,$t:String,$lv:ID,$av:Boolean,$l:Int,$o:Int,$d:ID,$u:Boolean,$tp:Boolean,$pn:[String]){"
@@ -353,11 +433,15 @@ async def elements(
         + _element_fields(want_params, include_bbox)
         + " } }"
     )
-    data = await gql(q, {
+    variables = {
         "c": category, "f": family_name, "t": type_name, "lv": level_id, "av": in_active_view,
-        "l": limit, "o": offset, "d": document_id, "u": not numeric_values,
-        "tp": include_type_parameters, "pn": parameter_names,
-    })
+        "d": document_id, "u": not numeric_values, "tp": include_type_parameters, "pn": parameter_names,
+    }
+    if limit <= 0:
+        items = await _fetch_all(q, variables, "elements")
+        return result_store.offer({"count": len(items), "items": items}, "elements",
+                                  {"filters": {k: v for k, v in variables.items() if v not in (None, False)}})
+    data = await gql(q, {**variables, "l": limit, "o": offset})
     return _list_result(data["elements"], limit, offset)
 
 
@@ -466,11 +550,17 @@ async def family_instances(
     offset: int = 0,
     document_id: Optional[int] = None,
 ) -> Any:
-    """Placed family instances (doors, windows, furniture, equipment...) with family/type/level."""
+    """Placed family instances (doors, windows, furniture, equipment...) with family/type/level.
+    limit=0 reads ALL matching items (in pages, Revit stays responsive); a big answer comes back as a stored result."""
     fields = "id name familyName typeName categoryName levelId" + (" parameters { name value }" if include_parameters else "")
     q = ("query($c:String,$f:String,$t:String,$l:Int,$o:Int,$d:ID){ familyInstances(categoryName:$c, familyName:$f,"
          " typeName:$t, limit:$l, offset:$o, documentId:$d){ " + fields + " } }")
-    data = await gql(q, {"c": category, "f": family_name, "t": type_name, "l": limit, "o": offset, "d": document_id})
+    variables = {"c": category, "f": family_name, "t": type_name, "d": document_id}
+    if limit <= 0:
+        items = await _fetch_all(q, variables, "familyInstances")
+        return result_store.offer({"count": len(items), "items": items}, "family_instances",
+                                  {"filters": {k: v for k, v in variables.items() if v}})
+    data = await gql(q, {**variables, "l": limit, "o": offset})
     return _list_result(data["familyInstances"], limit, offset)
 
 
@@ -484,7 +574,7 @@ async def rooms(
     document_id: Optional[int] = None,
 ) -> Any:
     """Rooms with number, name, area (project units) and level. Boundaries (feet) and elements located inside
-    each room are expensive: request them only when needed, with a small limit."""
+    each room are expensive: request them only when needed. limit=0 reads ALL matching items (in pages, Revit stays responsive); a big answer comes back as a stored result."""
     fields = "id number name area areaInternal levelName levelId"
     if include_parameters:
         fields += " parameters"
@@ -493,6 +583,9 @@ async def rooms(
     if include_elements_inside:
         fields += " elementsInside"
     q = "query($l:Int,$o:Int,$d:ID){ rooms(limit:$l, offset:$o, documentId:$d){ " + fields + " } }"
+    if limit <= 0:
+        items = await _fetch_all(q, {"d": document_id}, "rooms")
+        return result_store.offer({"count": len(items), "items": items}, "rooms")
     data = await gql(q, {"l": limit, "o": offset, "d": document_id})
     return _list_result(data["rooms"], limit, offset)
 
@@ -730,6 +823,8 @@ def _format_execution(r: dict[str, Any]) -> dict[str, Any]:
             pass
     if not r.get("success"):
         raise RevitError(json.dumps(out, ensure_ascii=False, indent=1))
+    if "result" in out:
+        out["result"] = result_store.offer(out["result"], "script")
     return out
 
 
@@ -801,6 +896,8 @@ def _documents_dir() -> str:
 DATA_DIR = os.environ.get("REVIT_MCP_DATA_DIR") or os.path.join(_documents_dir(), "RevitMCPGraphQL")
 # User library (writable, shared by every MCP client / Revit version, survives repo updates)
 SCRIPTS_DIR = os.environ.get("REVIT_MCP_SCRIPTS_DIR") or os.path.join(DATA_DIR, "scripts")
+# Big results are saved here and returned as a handle (see result_store.py)
+result_store.configure(os.environ.get("REVIT_MCP_RESULTS_DIR") or os.path.join(DATA_DIR, "results"))
 # Examples shipped with this repository (read-only fallback; a user script with the same name wins)
 #   - from the repo: <repo>/scripts
 #   - from a release (revit-mcp.exe built with PyInstaller): <install dir>/scripts next to the exe

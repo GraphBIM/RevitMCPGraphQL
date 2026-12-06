@@ -53,6 +53,6 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --quiet -r python-mcp/requirements.txt
-          python -m py_compile python-mcp/revit_mcp_server.py python-mcp/mcp_client.py
+          python -m py_compile python-mcp/revit_mcp_server.py python-mcp/result_store.py python-mcp/mcp_client.py
           # the server must import and list its tools without Revit running
           python -c "import sys; sys.path.insert(0, 'python-mcp'); import asyncio, revit_mcp_server as m; print(len(asyncio.run(m.mcp.list_tools())), 'tools')"

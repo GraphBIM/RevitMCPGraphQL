@@ -57,6 +57,27 @@ internal static class ElementDtoBuilder
     /// </summary>
     public static IEnumerable<T> ApplyLimit<T>(IEnumerable<T> source, int? limit) =>
         limit is > 0 ? source.Take(limit.Value) : source;
+
+    /// <summary>
+    /// Skip/take on the raw elements, before any DTO is built: a deep page (offset 50000) then costs
+    /// a cheap enumeration, not 50000 DTOs with their parameters.
+    /// </summary>
+    public static IEnumerable<T> ApplyPage<T>(IEnumerable<T> source, int? limit, int? offset)
+    {
+        if (offset is > 0) source = source.Skip(offset.Value);
+        return ApplyLimit(source, limit);
+    }
+
+    /// <summary>
+    /// 'offset' argument for list fields that page natively with <see cref="ApplyPage{T}"/>.
+    /// Pagination.AddOffsetToListFields leaves fields that already have it alone.
+    /// </summary>
+    public static global::GraphQL.Types.QueryArgument OffsetArgument() =>
+        new global::GraphQL.Types.QueryArgument<global::GraphQL.Types.IntGraphType>
+        {
+            Name = "offset",
+            Description = "Number of items to skip (for paging). Use with 'limit'."
+        };
 }
 
 internal static class CategoryResolver

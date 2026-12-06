@@ -20,6 +20,7 @@ internal sealed class ElementsQueryContributor : IQueryContributor
                 new QueryArgument<IdGraphType> { Name = "levelId", Description = "Optional: only elements on this level." },
                 new QueryArgument<BooleanGraphType> { Name = "inActiveView", Description = "Optional: only elements visible in the active view.", DefaultValue = false },
                 new QueryArgument<IntGraphType> { Name = "limit" },
+                ElementDtoBuilder.OffsetArgument(),
                 new QueryArgument<IdGraphType> { Name = "documentId", Description = "Optional: RevitLinkInstance element id. If omitted or invalid, uses the active document." },
                 new QueryArgument<BooleanGraphType> { Name = "isUnit", Description = "If true (default), parameter values include unit symbols; otherwise numeric only.", DefaultValue = true },
                 new QueryArgument<BooleanGraphType> { Name = "isIncludeTypeParams", Description = "If true, also include parameters from the element's type.", DefaultValue = false },
@@ -33,6 +34,7 @@ internal sealed class ElementsQueryContributor : IQueryContributor
                 var levelId = context.GetArgument<long?>("levelId");
                 var inActiveView = context.GetArgument("inActiveView", false);
                 var limit = context.GetArgument<int?>("limit");
+                var offset = context.GetArgument<int?>("offset");
                 var documentId = context.GetArgument<long?>("documentId");
                 var options = ElementQueryOptions.FromContext(context);
 
@@ -94,7 +96,7 @@ internal sealed class ElementsQueryContributor : IQueryContributor
                     // Skip internal/non-model elements that have no category (sketch planes, etc.)
                     elems = elems.Where(e => e.Category != null);
 
-                    return ElementDtoBuilder.ApplyLimit(elems, limit)
+                    return ElementDtoBuilder.ApplyPage(elems, limit, offset)
                         .Select(e => ElementDtoBuilder.Build(e, doc, options))
                         .ToList();
                 });
