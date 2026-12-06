@@ -1,10 +1,46 @@
-# RevitMCPGraphQL
+<h1 align="center">RevitMCPGraphQL</h1>
 
-Let Claude (or any MCP client) read and edit the Autodesk Revit model you have open: ask questions, change parameters, export schedules, write and run C# scripts, and turn them into ribbon buttons.
+<p align="center">
+  Let Claude (or any MCP client) read and edit the Autodesk Revit model you have open:<br>
+  ask questions, change parameters, export schedules, run C# scripts and turn them into ribbon buttons.
+</p>
+
+<p align="center">
+  <a href="https://github.com/GraphBIM/RevitMCPGraphQL/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/GraphBIM/RevitMCPGraphQL?label=release&color=2ea44f"></a>
+  <a href="https://github.com/GraphBIM/RevitMCPGraphQL/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/GraphBIM/RevitMCPGraphQL/total?label=downloads&color=2ea44f"></a>
+  <a href="https://pypi.org/project/revit-mcp-graphql/"><img alt="PyPI" src="https://img.shields.io/pypi/v/revit-mcp-graphql?label=PyPI&color=3775A9"></a>
+  <a href="https://pypi.org/project/revit-mcp-graphql/"><img alt="PyPI downloads" src="https://img.shields.io/pypi/dm/revit-mcp-graphql?label=PyPI%20downloads&color=3775A9"></a>
+  <br>
+  <a href="https://github.com/GraphBIM/RevitMCPGraphQL/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/GraphBIM/RevitMCPGraphQL/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/GraphBIM/RevitMCPGraphQL/actions/workflows/release.yml"><img alt="Release build" src="https://github.com/GraphBIM/RevitMCPGraphQL/actions/workflows/release.yml/badge.svg"></a>
+  <img alt="Revit 2024–2027" src="https://img.shields.io/badge/Revit-2024%E2%80%932027-0696D7">
+  <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-0078D6">
+  <a href="https://registry.modelcontextprotocol.io/v0/servers?search=io.github.GraphBIM/revit-mcp-graphql"><img alt="MCP Registry" src="https://img.shields.io/badge/MCP%20Registry-io.github.GraphBIM%2Frevit--mcp--graphql-6E56CF"></a>
+  <a href="#license"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-lightgrey"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/GraphBIM/RevitMCPGraphQL/releases/latest"><b>⬇ Download Setup.exe</b></a> ·
+  <a href="#install">Install</a> ·
+  <a href="#what-to-ask">What to ask</a> ·
+  <a href="#scripts-and-ribbon-buttons">Scripts</a> ·
+  <a href="#troubleshooting">Troubleshooting</a>
+</p>
 
 ![](./docs/Code_jYTcsr1iMW.png)
 
 ![](./docs/Code_FbfvteDnxI.png)
+
+## Packages
+
+| Package | Use it for | Get it |
+|---|---|---|
+| **`RevitMCPGraphQL-<version>-Setup.exe`** | Start here. Installs the Revit add-in and the MCP server, and registers it in Claude Desktop and Claude Code | [GitHub Releases](https://github.com/GraphBIM/RevitMCPGraphQL/releases/latest) |
+| `RevitMCPGraphQL-<version>.mcpb` | One-click Claude Desktop extension (MCP server only) | [GitHub Releases](https://github.com/GraphBIM/RevitMCPGraphQL/releases/latest) |
+| `revit-mcp-graphql` | MCP server for any client: `uvx revit-mcp-graphql` | [PyPI](https://pypi.org/project/revit-mcp-graphql/) |
+| `io.github.GraphBIM/revit-mcp-graphql` | Listing for registry-aware MCP clients and directories | [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.GraphBIM/revit-mcp-graphql) |
+
+Revit always needs the add-in, which only `Setup.exe` installs. The other packages give you other ways to start the MCP server.
 
 ## Install
 
@@ -16,9 +52,10 @@ Let Claude (or any MCP client) read and edit the Autodesk Revit model you have o
 The installer adds the Revit add-in and registers the MCP server in Claude Desktop and Claude Code.
 To update, run a newer Setup.exe. To uninstall, use *Windows Settings › Apps*.
 
-**Other MCP clients** (VS Code, Cursor, Cline…): use the command `%LOCALAPPDATA%\Programs\RevitMCPGraphQL\revit-mcp.exe`.
-You can also run the server with `uvx revit-mcp-graphql` ([PyPI](https://pypi.org/project/revit-mcp-graphql/)), or install the `.mcpb` Claude Desktop extension from Releases.
-Revit still needs the add-in from Setup.exe in every case.
+**Other MCP clients** (VS Code, Cursor, Cline…): use the command `%LOCALAPPDATA%\Programs\RevitMCPGraphQL\revit-mcp.exe`, or `uvx revit-mcp-graphql`:
+```json
+{ "mcpServers": { "revit": { "command": "uvx", "args": ["revit-mcp-graphql"] } } }
+```
 
 ## What to ask
 
