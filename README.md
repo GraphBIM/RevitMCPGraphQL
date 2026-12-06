@@ -66,7 +66,8 @@ Start Revit and open a model. The server starts on its own. The **Add-Ins › MC
 |---|---|
 | `REVIT_MCP_AUTOSTART=0` | don't start the server automatically |
 | `REVIT_MCP_PORT=5050` | preferred port |
-| `REVIT_MCP_TIMEOUT_SECONDS=120` | max time a request waits for Revit to be idle |
+| `REVIT_MCP_TIMEOUT_SECONDS=120` | max time a request waits for Revit to **start** it (Revit busy, dialog open). It is then cancelled: nothing changes in the model |
+| `REVIT_MCP_MAX_RUN_SECONDS=600` | max time a request may **run** once Revit has started it. Revit work cannot be stopped midway, so past this the answer says it is still running (not "failed") |
 | `REVIT_MCP_ALLOW_CODE=0` | turn off `executeCode` / `executeAssembly` (on by default) |
 | `REVIT_MCP_SCRIPT_REFERENCES=C:\libs\a.dll;C:\libs\b.dll` | extra assemblies that C# scripts can use |
 | `REVIT_MCP_TOKEN=<secret>` | fixed token instead of a random per-session one (`none` turns the check off, not recommended) |
@@ -117,8 +118,28 @@ Use the full path to `python.exe` (`py -c "import sys; print(sys.executable)"`).
 | Excel | `export_schedules_to_excel`, `import_schedule_from_excel` |
 | Code | `execute_csharp`, `run_dll`, `list_scripts`, `save_script`, `run_script`, and one `script_<name>` tool per saved script |
 | Reuse | `pin_script_to_ribbon`, `update_ribbon_button`, `unpin_script_from_ribbon`, `clear_ribbon`, `reload_ribbon`, `run_ribbon_button`, `list_ribbon_buttons`, `package_addin` |
+| Large results | `read_result`, `summarize_result`, `export_result`, `list_results` (see below) |
 
 Units: geometry is in Revit internal units (**feet**). Parameter values are display strings in project units.
+
+### Large results: stored, not dumped into the chat
+
+An AI reads tool results in its context window, which a big model fills quickly. Every list a real model returns (all walls with their parameters: 6,500 rows, 7 MB) would fill it before the AI could work on the data. So:
+- Small answers (under about 20,000 characters, roughly 5k tokens) come back as they are.
+- A larger answer is saved to `Documents\RevitMCPGraphQL\results\<id>.json`, and the tool returns a **handle** instead: `storedResult` id, row count, column names, 3 sample rows and per-column stats (min/max/sum, or the most frequent values).
+- The AI then works on the saved data without asking Revit again:
+  - `summarize_result` counts rows and adds up columns by group, over all rows. For example, `group_by=['parameters.Type'], sum=['parameters.Area']` gives the area per wall type.
+  - `read_result` reads filtered pages with only the columns it needs. Example: `where={'parameters.Length': '>20', 'name': 'Basic*'}`.
+  - `export_result` writes a CSV for the user to open in Excel.
+- `limit=0` on `elements`, `family_instances` and `rooms` reads **everything**, in pages of 1,000. Each request stays short, so Revit is not frozen by one long call.
+
+Measured on a 68,000-element model: all 6,538 walls with every parameter took 20 s and sent the AI about 7,000 characters instead of 7.4 MB. The totals per type then took 0.2 s.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `REVIT_MCP_INLINE_RESULT_CHARS` | `20000` | above this, a result is stored and a handle is returned |
+| `REVIT_MCP_RESULTS_DIR` | `Documents\RevitMCPGraphQL\results` | where stored results go (kept 7 days, at most 200 files) |
+| `REVIT_MCP_FETCH_PAGE` | `1000` | page size used by `limit=0` |
 
 Example prompts: *"List all doors on Level 1 with their Mark and Fire Rating"*, *"Which rooms have no area?"*, *"Set Comments = 'checked' on every wall of type Generic - 200mm"*, *"Export the Door Schedule to C:\Temp\doors.xlsx"*.
 

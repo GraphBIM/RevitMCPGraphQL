@@ -19,6 +19,7 @@ internal sealed class ElementsInBoundingBoxQueryContributor : IQueryContributor
                 new QueryArgument<NonNullGraphType<FloatGraphType>> { Name = "maxY" },
                 new QueryArgument<NonNullGraphType<FloatGraphType>> { Name = "maxZ" },
                 new QueryArgument<IntGraphType> { Name = "limit" },
+                ElementDtoBuilder.OffsetArgument(),
                        new QueryArgument<IdGraphType> { Name = "documentId", Description = "Optional: RevitLinkInstance element id. If omitted or invalid, uses the active document." },
                        new QueryArgument<BooleanGraphType> { Name = "isUnit", Description = "If true (default), parameter values include unit symbols; otherwise numeric only.", DefaultValue = true },
                        new QueryArgument<BooleanGraphType> { Name = "isIncludeTypeParams", Description = "If true, also include parameters from the element's type.", DefaultValue = false },
@@ -43,6 +44,7 @@ internal sealed class ElementsInBoundingBoxQueryContributor : IQueryContributor
                 var maxY = ctx.GetArgument<double>("maxY");
                 var maxZ = ctx.GetArgument<double>("maxZ");
                 var limit = ctx.GetArgument<int?>("limit");
+                var offset = ctx.GetArgument<int?>("offset");
 
                 var outline = new Outline(new XYZ(minX, minY, minZ), new XYZ(maxX, maxY, maxZ));
                 var bbFilter = new BoundingBoxIntersectsFilter(outline, true);
@@ -51,7 +53,7 @@ internal sealed class ElementsInBoundingBoxQueryContributor : IQueryContributor
                 IEnumerable<Element> elems = new FilteredElementCollector(doc)
                     .WhereElementIsNotElementType()
                     .WherePasses(bbFilter);
-                return ElementDtoBuilder.ApplyLimit(elems.Where(e => e.Category != null), limit)
+                return ElementDtoBuilder.ApplyPage(elems.Where(e => e.Category != null), limit, offset)
                     .Select(e => ElementDtoBuilder.Build(e, doc, options))
                     .ToList();
             }));

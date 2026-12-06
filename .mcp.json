@@ -3,7 +3,7 @@
     "revit": {
       "command": "py",
       "args": ["python-mcp/revit_mcp_server.py"],
-      "env": { "REVIT_GRAPHQL_TIMEOUT": "120" }
+      "env": { "REVIT_GRAPHQL_TIMEOUT": "780" }
     }
   }
 }
