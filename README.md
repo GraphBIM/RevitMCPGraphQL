@@ -38,12 +38,21 @@ The installer:
 For other MCP clients (VS Code, Cursor, Cline…), use the command `%LOCALAPPDATA%\Programs\RevitMCPGraphQL\revit-mcp.exe` (stdio, no arguments).
 To update, run a newer Setup.exe. To uninstall, use *Windows Settings › Apps › Revit MCP GraphQL*. Your scripts in `Documents\RevitMCPGraphQL` are kept.
 
+Other ways to add the MCP server. Revit still needs the add-in from Setup.exe; untick *Register in Claude Desktop / Claude Code* there if you use one of these:
+- **Claude Desktop extension**: double-click `RevitMCPGraphQL-<version>.mcpb` from the Releases page.
+- **PyPI** ([revit-mcp-graphql](https://pypi.org/project/revit-mcp-graphql/)): `uvx revit-mcp-graphql`, e.g. `claude mcp add revit -- uvx revit-mcp-graphql`.
+- **MCP Registry**: listed as `io.github.GraphBIM/revit-mcp-graphql`, so registry-aware clients and directories can find it.
+
 ## Releases (maintainers)
 
-Push a tag. The [Release workflow](.github/workflows/release.yml) then builds the installer and publishes it on GitHub Releases:
+Push a tag. The [Release workflow](.github/workflows/release.yml) then:
+- builds the installer and the `.mcpb` extension and publishes them on GitHub Releases;
+- publishes the Python server to PyPI;
+- publishes [server.json](server.json) to the MCP Registry.
 ```powershell
 git tag v1.0.0; git push origin v1.0.0
 ```
+One-time setup before the first PyPI release: on pypi.org, *Account › Publishing › Add a new pending publisher*. Use project `revit-mcp-graphql`, owner `GraphBIM`, repository `RevitMCPGraphQL`, workflow `release.yml`, environment `pypi`. No token is stored in the repository: PyPI and the MCP Registry both trust the GitHub Actions identity.
 [CI](.github/workflows/ci.yml) builds the add-in for Revit 2024–2027 and checks the MCP server on every push.
 Build the installer locally with [build/package.ps1](build/package.ps1). It needs the .NET 8 and .NET 10 SDKs, Python 3.12 and NSIS 3:
 ```powershell
@@ -255,7 +264,8 @@ mutation { setElementParameter(elementId: 123456, parameterName: "Comments", val
 - `python-mcp/`: MCP stdio server (`revit_mcp_server.py`) and a sample client
 - `TestRevitMCPGraphQL/`: integration tests against a running Revit (port and token auto-discovered; override with `GRAPHQL_BASE_URL` / `REVIT_MCP_TOKEN`)
 - `installer/RevitMCPGraphQL.nsi`: NSIS script of the single-file installer; `build/package.ps1` builds it (add-ins + `revit-mcp.exe` via PyInstaller + makensis)
-- `.github/workflows/`: `ci.yml` (build on every push) and `release.yml` (installer on a `v*` tag)
+- `.github/workflows/`: `ci.yml` (build on every push) and `release.yml` (installer, `.mcpb`, PyPI and MCP Registry on a `v*` tag)
+- `server.json`: MCP Registry entry; `installer/mcpb/manifest.json`: Claude Desktop extension manifest; `python-mcp/pyproject.toml`: PyPI package
 
 ## License
 MIT — © chuongmep.com

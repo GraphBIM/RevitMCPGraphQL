@@ -26,7 +26,7 @@ SetCompressor /SOLID lzma
 
 !define PRODUCT "RevitMCPGraphQL"
 !define PRODUCT_NAME "Revit MCP GraphQL"
-!define PUBLISHER "GraphBIM"
+!define PUBLISHER "chuongmep.com"
 !define URL "https://github.com/GraphBIM/RevitMCPGraphQL"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
 !define ADDINS "$APPDATA\Autodesk\Revit\Addins"

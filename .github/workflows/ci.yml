@@ -56,3 +56,16 @@ jobs:
           python -m py_compile python-mcp/revit_mcp_server.py python-mcp/result_store.py python-mcp/mcp_client.py
           # the server must import and list its tools without Revit running
           python -c "import sys; sys.path.insert(0, 'python-mcp'); import asyncio, revit_mcp_server as m; print(len(asyncio.run(m.mcp.list_tools())), 'tools')"
+      - name: Package checks (PyPI wheel, server.json, Claude extension manifest)
+        shell: pwsh
+        run: |
+          python -m pip install --quiet build twine
+          python -m build python-mcp --outdir python-mcp/dist
+          python -m twine check python-mcp/dist/*
+          python -m venv wheeltest
+          ./wheeltest/Scripts/python -m pip install --quiet (Get-ChildItem python-mcp/dist/*.whl).FullName
+          ./wheeltest/Scripts/revit-mcp-graphql --version
+          # the README must carry the registry name (PyPI ownership check of the MCP Registry)
+          $name = (Get-Content server.json -Raw | ConvertFrom-Json).name
+          if (-not (Select-String -Path python-mcp/README.md -SimpleMatch "mcp-name: $name" -Quiet)) { throw "python-mcp/README.md lacks 'mcp-name: $name'" }
+          npx --yes @anthropic-ai/mcpb validate installer/mcpb/manifest.json

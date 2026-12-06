@@ -1,0 +1,51 @@
+{
+  "manifest_version": "0.4",
+  "name": "revit-mcp-graphql",
+  "display_name": "Revit MCP GraphQL",
+  "version": "0.0.0",
+  "description": "Read and edit the Autodesk Revit model open on this PC, run C# scripts and pin them to the ribbon.",
+  "long_description": "Lets Claude query and edit the model open in Autodesk Revit 2024–2027: elements, parameters, rooms, views, sheets, schedules (Excel), plus C# scripts that can be saved and pinned to the Revit ribbon. Big results are saved to Documents\\RevitMCPGraphQL\\results and summarized instead of filling the chat.\n\n**Requires the RevitMCPGraphQL add-in in Revit.** Install it with RevitMCPGraphQL-<version>-Setup.exe from https://github.com/GraphBIM/RevitMCPGraphQL/releases (untick \"Register in Claude Desktop / Claude Code\" there if you use this extension).",
+  "author": {
+    "name": "chuongmep.com",
+    "url": "https://chuongmep.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/GraphBIM/RevitMCPGraphQL"
+  },
+  "homepage": "https://github.com/GraphBIM/RevitMCPGraphQL",
+  "support": "https://github.com/GraphBIM/RevitMCPGraphQL/issues",
+  "license": "MIT",
+  "keywords": ["revit", "bim", "autodesk", "aec", "graphql"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/revit-mcp.exe",
+    "mcp_config": {
+      "command": "${__dirname}/server/revit-mcp",
+      "args": [],
+      "env": {
+        "PYTHONUTF8": "1",
+        "REVIT_GRAPHQL_TIMEOUT": "${user_config.timeout_seconds}"
+      },
+      "platform_overrides": {
+        "win32": {
+          "command": "${__dirname}/server/revit-mcp.exe"
+        }
+      }
+    }
+  },
+  "user_config": {
+    "timeout_seconds": {
+      "type": "number",
+      "title": "Request timeout (seconds)",
+      "description": "How long to wait for Revit per request. Keep it above the add-in's start + run limits (120 + 600 by default).",
+      "default": 780,
+      "min": 30,
+      "max": 3600,
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": ["win32"]
+  }
+}

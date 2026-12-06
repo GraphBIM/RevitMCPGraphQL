@@ -1,0 +1,40 @@
+# PyPI package of the Revit MCP server: `uvx revit-mcp-graphql` or `pip install revit-mcp-graphql`.
+# It still needs the RevitMCPGraphQL add-in running inside Revit (installed by the Setup.exe on the GitHub Releases page).
+# The version below is replaced from the git tag by .github/workflows/release.yml.
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "revit-mcp-graphql"
+version = "0.0.0"
+description = "MCP server for Autodesk Revit: query and edit the open model, run C# scripts, pin them to the ribbon."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "chuongmep.com" }]
+keywords = ["mcp", "revit", "bim", "autodesk", "claude", "graphql"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "mcp>=1.10,<2", # 2.x renamed FastMCP and changed APIs
+    "httpx>=0.27",
+]
+
+[project.scripts]
+revit-mcp-graphql = "revit_mcp_server:main"
+
+[project.urls]
+Homepage = "https://chuongmep.com"
+Repository = "https://github.com/GraphBIM/RevitMCPGraphQL"
+Releases = "https://github.com/GraphBIM/RevitMCPGraphQL/releases"
+Issues = "https://github.com/GraphBIM/RevitMCPGraphQL/issues"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["revit_mcp_server.py", "result_store.py"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["revit_mcp_server.py", "result_store.py", "README.md", "pyproject.toml", "requirements.txt"]

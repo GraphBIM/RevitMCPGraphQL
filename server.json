@@ -1,0 +1,36 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.GraphBIM/revit-mcp-graphql",
+  "title": "Revit MCP GraphQL",
+  "description": "Query and edit the Autodesk Revit model, run C# scripts. Needs the RevitMCPGraphQL add-in.",
+  "repository": {
+    "url": "https://github.com/GraphBIM/RevitMCPGraphQL",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/GraphBIM/RevitMCPGraphQL/releases",
+  "version": "0.0.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "revit-mcp-graphql",
+      "version": "0.0.0",
+      "transport": { "type": "stdio" },
+      "environmentVariables": [
+        {
+          "name": "REVIT_GRAPHQL_TIMEOUT",
+          "description": "Seconds to wait for Revit per request (default 780)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "REVIT_GRAPHQL_URL",
+          "description": "Fixed add-in endpoint; found automatically when not set",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

@@ -3,6 +3,7 @@
   Builds the single-file installer dist\RevitMCPGraphQL-<version>-Setup.exe:
     1. the Revit add-in for each Revit version (dotnet build "Release R<yy>")
     2. revit-mcp.exe: the Python MCP server frozen with PyInstaller (users need no Python)
+       2b. dist\RevitMCPGraphQL-<version>.mcpb: that exe as a Claude Desktop extension (npx @anthropic-ai/mcpb)
     3. makensis installer\RevitMCPGraphQL.nsi
   Used by .github/workflows/release.yml; works the same on a developer machine.
 
@@ -15,7 +16,8 @@ param(
     [int[]]$RevitVersions = @(2024, 2025, 2026, 2027),
     [string]$Python = 'python',
     [string]$OutDir = 'dist',
-    [string]$MakeNsis = ''
+    [string]$MakeNsis = '',
+    [switch]$SkipMcpb      # skip the Claude Desktop extension (needs Node.js / npx)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -82,6 +84,19 @@ Copy-Item (Join-Path $root 'scripts') (Join-Path $stage 'mcp\scripts') -Recurse
 
 $frozenVersion = & (Join-Path $stage 'mcp\revit-mcp.exe') --version
 if ($frozenVersion -ne $Version) { throw "revit-mcp.exe --version printed '$frozenVersion', expected '$Version'" }
+
+# ---- 2b. Claude Desktop extension (.mcpb): the same exe, installed with one click ---------------------------
+if (-not $SkipMcpb) {
+    $bundle = Join-Path $stage 'mcpb'
+    New-Item -ItemType Directory -Force $bundle | Out-Null
+    Copy-Item (Join-Path $stage 'mcp') (Join-Path $bundle 'server') -Recurse
+    $manifest = Get-Content (Join-Path $root 'installer\mcpb\manifest.json') -Raw -Encoding UTF8
+    $manifest = $manifest -replace '"version": "0\.0\.0"', "`"version`": `"$Version`""
+    [IO.File]::WriteAllText((Join-Path $bundle 'manifest.json'), $manifest, (New-Object Text.UTF8Encoding $false))
+    $mcpb = Join-Path $out "RevitMCPGraphQL-$Version.mcpb"
+    Invoke-Checked "Pack Claude Desktop extension" { npx --yes @anthropic-ai/mcpb pack $bundle $mcpb }
+    if (-not (Test-Path $mcpb)) { throw "mcpb pack did not write $mcpb" }
+}
 
 # ---- 3. Installer ------------------------------------------------------------------------------------------
 if (-not $MakeNsis) {

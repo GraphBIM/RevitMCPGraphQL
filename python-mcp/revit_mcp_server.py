@@ -1131,12 +1131,18 @@ async def package_addin(name: str, scripts: list[str], tab_name: Optional[str] =
 
 
 def _bundled_version() -> str:
-    """Release version (version.txt next to revit-mcp.exe, written by build/package.ps1), else "dev"."""
+    """Release version: version.txt next to revit-mcp.exe (written by build/package.ps1),
+    else the installed PyPI package's version, else "dev" (running from the repository)."""
     base = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
     try:
         with open(os.path.join(base, "version.txt"), encoding="utf-8") as f:
             return f.read().strip() or "dev"
     except OSError:
+        pass
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+        return version("revit-mcp-graphql")
+    except (ImportError, PackageNotFoundError):
         return "dev"
 
 
