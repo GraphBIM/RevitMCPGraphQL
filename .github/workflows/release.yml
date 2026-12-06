@@ -1,6 +1,11 @@
-# Release: push a tag like v1.2.0 (or run it by hand) to build the single-file installer
-#   RevitMCPGraphQL-<version>-Setup.exe
-# and publish it on the GitHub Releases page. Users download that one file and run it.
+# Release: push a tag like v1.2.0 (or run it by hand) to build
+#   RevitMCPGraphQL-<version>-Setup.exe   the single-file installer (add-in + MCP server, registers Claude)
+#   RevitMCPGraphQL-<version>.mcpb        the MCP server as a one-click Claude Desktop extension
+# and publish them on the GitHub Releases page. On a tag it also publishes
+#   - the Python MCP server to PyPI (revit-mcp-graphql), with trusted publishing: no token stored here
+#   - server.json to the official MCP Registry (io.github.GraphBIM/revit-mcp-graphql), with GitHub OIDC
+# One-time setup on pypi.org (Account > Publishing > Add a pending publisher):
+#   project revit-mcp-graphql, owner GraphBIM, repository RevitMCPGraphQL, workflow release.yml, environment pypi
 name: Release
 
 on:
@@ -9,16 +14,20 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version (e.g. 1.2.0). Run by hand, the installer is only kept as a workflow artifact.'
+        description: 'Version (e.g. 1.2.0). Run by hand, the files are only kept as workflow artifacts (nothing is published).'
         required: true
         default: '0.0.0'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   installer:
     runs-on: windows-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     steps:
       - uses: actions/checkout@v4
 
@@ -31,6 +40,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Install NSIS
         shell: pwsh
@@ -46,21 +59,25 @@ jobs:
           $v = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.version }}' } else { '${{ github.ref_name }}' }
           "value=$($v.TrimStart('v'))" >> $env:GITHUB_OUTPUT
 
-      - name: Build installer
+      - name: Build installer and extension
         shell: pwsh
         run: ./build/package.ps1 -Version '${{ steps.version.outputs.value }}' -Python python
 
       - uses: actions/upload-artifact@v4
         with:
-          name: RevitMCPGraphQL-${{ steps.version.outputs.value }}-Setup
-          path: dist/RevitMCPGraphQL-*-Setup.exe
+          name: RevitMCPGraphQL-${{ steps.version.outputs.value }}
+          path: |
+            dist/RevitMCPGraphQL-*-Setup.exe
+            dist/RevitMCPGraphQL-*.mcpb
           if-no-files-found: error
 
       - name: Publish GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/RevitMCPGraphQL-*-Setup.exe
+          files: |
+            dist/RevitMCPGraphQL-*-Setup.exe
+            dist/RevitMCPGraphQL-*.mcpb
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
@@ -71,3 +88,82 @@ jobs:
             3. Open a project in Revit (2024–2027) and ask Claude about your model.
 
             Uninstall from Windows Settings > Apps > Revit MCP GraphQL. Your scripts in `Documents\RevitMCPGraphQL` are kept.
+
+            **Other ways to add the MCP server** (the add-in from Setup.exe is still needed in Revit; untick "Register in Claude Desktop / Claude Code" in the installer if you use one of these):
+            - Claude Desktop extension: double-click **RevitMCPGraphQL-${{ steps.version.outputs.value }}.mcpb**.
+            - Any MCP client, from PyPI: `uvx revit-mcp-graphql`.
+
+  pypi:
+    name: Publish to PyPI
+    needs: installer
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write   # trusted publishing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build
+        working-directory: python-mcp
+        run: |
+          sed -i 's/^version = "0.0.0"/version = "${{ needs.installer.outputs.version }}"/' pyproject.toml
+          grep -q '^version = "${{ needs.installer.outputs.version }}"' pyproject.toml
+          python -m pip install --quiet build twine
+          python -m build
+          python -m twine check dist/*
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python-mcp/dist
+
+  mcp-registry:
+    name: Publish to MCP Registry
+    needs: [installer, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write   # GitHub OIDC login to the registry
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.22
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Set version in server.json
+        run: |
+          v='${{ needs.installer.outputs.version }}'
+          jq --arg v "$v" '.version = $v | .packages[0].version = $v' server.json > server.tmp && mv server.tmp server.json
+          cat server.json
+
+      - name: Authenticate to MCP Registry
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server to MCP Registry
+        run: |
+          # the registry checks the package on PyPI, which can take a minute to show a new release
+          for i in 1 2 3 4 5 6; do
+            ./mcp-publisher publish && exit 0
+            echo "Publish failed (attempt $i), retrying in 30 s"; sleep 30
+          done
+          exit 1
